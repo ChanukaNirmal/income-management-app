@@ -1,0 +1,110 @@
+# මගේ ඉපැයීම් • Income Balance
+
+ශ්‍රී ලංකාවේ බැංකු SMS මගින් ආදායම්/වියදම් ස්වයංක්‍රීයව සටහන් කරන, Max Advertising project ගෙවීම් කළමනාකරණය කරන Android app දෙකක්.
+
+| App | Package | APK | කාර්යය |
+|---|---|---|---|
+| **මගේ ඉපැයීම්** (personal) | `com.incomebalance.personal` | `මගේ ඉපැයීම්.apk` | බැංකු SMS, ආදායම්/වියදම්, Max projects, වෙනත් ආදායම්, PDF reports |
+| **කලුමල්ලිගෙ පඩිපත** (agency) | `com.maxadvertising.padipata` | `කලුමල්ලිගෙ පඩිපත.apk` | Max projects, ගෙවිය යුතු/ගෙවූ මුදල්, **ගෙව්වා** ලෙස සලකුණු කිරීම |
+
+## ප්‍රධාන විශේෂාංග
+
+### Personal app
+- බැංකු SMS ස්වයංක්‍රීයව කියවා ලැබීම් (income) සහ ගෙවීම් (expense) වෙන් කර සටහන් කිරීම.
+- ආරම්භක බැංකු ශේෂය සැකසීම. පෙන්වන ශේෂය = ආරම්භක ශේෂය + ලැබීම් − ගෙවීම්.
+- Manual ආදායම්/වියදම් එකතු කිරීම.
+- Max Advertising sub-orders මාසික වගු ලෙස: **දිනය | විස්තරය | මිල**.
+- වෙනත් ආදායම් වෙන වෙනම මාසික වගු ලෙස.
+- මාස 6ක ආදායම්/වියදම් ප්‍රවණතා, වියදම් වර්ග, project ආදායම් සහ PDF වාර්තා (save/share).
+- දත්ත phone එකේම SQLite database එකේ. බැංකු දත්ත cloud එකට නොයයි.
+
+### Agency app
+- ඔබ share කළ Max projects පමණක් පෙන්වයි.
+- ගෙවිය යුතු (DUE), තහවුරු කරමින් (CLAIMED), ගෙවා අවසන් (VERIFIED) තත්ත්වය.
+- Project එකක් සඳහා **ගෙව්වා** ඔබන විට එය CLAIMED ලෙස cloud එකට යයි.
+- Personal app එකේ අදාළ බැංකු SMS එක තහවුරු කළ පසු දෙපැත්තේම VERIFIED ලෙස යාවත්කාලීන වේ.
+- Personal ගේ බැංකු ශේෂය, ගනුදෙනු, වියදම් හෝ වෙනත් ආදායම් **කිසිවක්** agency app එකට නොයයි.
+
+## APK ලබාගැනීම
+
+### GitHub Actions මගින් (නිර්දේශිත)
+1. මේ folder එක GitHub repository එකකට push කරන්න.
+2. **Actions → Build Income Balance APKs → Run workflow**.
+3. Build අවසන් වූ පසු **income-balance-apks** artifact එක download කරන්න.
+4. එහි `මගේ ඉපැයීම්.apk` සහ `කලුමල්ලිගෙ පඩිපත.apk` ඇත.
+
+Workflow එක: `.github/workflows/build-apks.yml`
+
+### Local build
+
+**අවශ්‍යතා:** JDK 17 හෝ 21, Android SDK Platform 35, Build Tools 35.0.0.
+
+```bat
+set JAVA_HOME=C:\Program Files\Java\jdk-21
+set ANDROID_HOME=D:\android-sdk
+gradlew.bat :personal:assembleDebug :agency:assembleDebug
+```
+
+Output:
+- `personal/build/outputs/apk/debug/personal-debug.apk`
+- `agency/build/outputs/apk/debug/agency-debug.apk`
+
+## පළමු වරට සැකසීම
+1. Personal APK එක install කර ආරම්භක බැංකු ශේෂය ඇතුළත් කරන්න.
+2. **SMS අවසරය** ලබා දෙන්න. (Android Settings → Apps → මගේ ඉපැයීම් → Permissions → SMS)
+3. අවශ්‍ය නම් Settings → **SMS නැවත scan** මගින් setup කළ පසු ලැබුණු බැංකු SMS නැවත ආයාත කරන්න.
+4. Max project එකක් Business → Max ඇණවුම් → **+** මගින් එකතු කරන්න.
+5. Agency APK එක install කර refresh කරන්න. Project එක පෙනෙනු ඇත.
+6. Agency එකේ **ගෙව්වා** ඔබන්න. Personal එකේ Home/Business හි තහවුරු කිරීමේ ඉල්ලීම පෙනේ.
+7. Personal එකේ **තහවුරු** ඔබා ගැළපෙන බැංකු SMS එක තහවුරු කරන්න. දෙපැත්තේම තත්ත්වය යාවත්කාලීන වේ.
+
+## තාක්ෂණය
+- Kotlin + Jetpack Compose Material 3
+- Multi-module Gradle: `core`, `personal`, `agency`
+- compileSdk/targetSdk 35, minSdk 26
+- Local SQLite (`SQLiteOpenHelper`)
+- Shared JSON cloud: `https://superjsonblob.com` (free, no account)
+- PDF: Android `PdfDocument` + FileProvider
+
+## Cloud සහ පෞද්ගලිකත්වය — වැදගත්
+
+Shared cloud එකේ ඇත්තේ **project විස්තර සහ payment status පමණි**:
+`id`, `date`, `description`, `amount`, `status`, `claimedAt`, `verifiedAt`, `updatedAt`.
+
+**කිසිවිටෙකත් upload නොවන දේ:** බැංකු SMS පෙළ, බැංකු ශේෂය, ගනුදෙනු, වියදම්, වෙනත් ආදායම්, PDF.
+
+භාවිතා කරන free JSON service එකේ authentication නැත. Blob URL එක දන්නා ඕනෑම අයෙකුට එය කියවීමට/වෙනස් කිරීමට හැක. එබැවින්:
+- Blob ID/URL එක public place එකක share නොකරන්න.
+- මෙය banking-grade security එකක් නොවේ; ගෙවීම් තහවුරු කිරීම සඳහා පමණක් භාවිතා කරන්න.
+- වඩාත් ආරක්ෂිත අවශ්‍යතා ඇත්නම් Firebase/Supabase වැනි authenticated backend එකකට මාරු වන්න.
+
+Cloud blob ID එක `core/src/main/java/com/incomebalance/core/CloudStore.kt` තුළ ඇත. App දෙකම එකම ID එක භාවිතා කරයි.
+
+## සීමාවන්
+- SMS parser එක ශ්‍රී ලංකාවේ ප්‍රධාන බැංකු formats කිහිපයක් සඳහා පොදු රටා භාවිතා කරයි. සියලුම බැංකු/භාෂා formats 100% නිවැරදි නොවිය හැක.
+- Bank SMS එකක් හඳුනාගැනීමට නොහැකි නම් එය Messages tab එකේ පෙනේ; manual ගනුදෙනුවක් ලෙස එකතු කළ හැක.
+- Cloud sync සඳහා internet අවශ්‍යයි. Offline දත්ත local database එකේ රැඳේ.
+- App දෙක එකම device එකේ හෝ වෙන වෙනම device දෙකක install කළ හැක.
+- Google Play Store එකේ SMS permissions සීමා නිසා මෙය sideload/APK ලෙස භාවිතා කිරීමට සැලසුම් කර ඇත.
+
+## ගැටලු විසඳීම
+
+**SMS සටහන් නොවේ:** Settings → SMS අවසරය පරීක්ෂා කරන්න. ඉන්පසු **SMS නැවත scan**. බැංකු sender ID එක සහ SMS එකේ `LKR`/`Rs.` මුදලක් තිබේද බලන්න.
+
+**Sync නොවේ:** internet connection එක සහ cloud service එක available ද බලන්න. Top bar එකේ refresh ඔබන්න. දත්ත local එකේ ආරක්ෂිතයි.
+
+**Agency app එකේ project නැත:** Personal app එකේ project එක save වී sync වී ඇත්නම්, agency app refresh කරන්න.
+
+**APK install නොවේ:** Android Settings → Install unknown apps → file manager/browser එකට අවසර දෙන්න. Android 8+ අවශ්‍යයි.
+
+## ගොනු ව්‍යුහය
+```
+core/       shared models, SMS parser, cloud, money/date
+personal/   personal app (SMS, SQLite, PDF, UI)
+agency/     agency app (shared projects/payments only)
+.github/workflows/build-apks.yml
+```
+
+## ආරක්ෂක සටහන
+මෙය පෞද්ගලික මූල්‍ය සටහන් app එකකි; bank API එකක් හෝ ගෙවීම් gateway එකක් නොවේ. ගෙවීම් සිදු කරන්නේ බැංකු app/ATM මගිනි. තහවුරු කිරීම SMS සාක්ෂිය මත පමණි.
+"# income-management-app" 
