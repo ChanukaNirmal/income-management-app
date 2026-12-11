@@ -39,6 +39,10 @@ data class OtherIncome(
     val updatedAt: Long
 )
 
+data class ImportedTotals(val count: Int, val income: Long, val paid: Long) {
+    val balance: Long get() = income - paid
+}
+
 data class PersonalSnapshot(
     val initialBalance: Double,
     val setupComplete: Boolean,

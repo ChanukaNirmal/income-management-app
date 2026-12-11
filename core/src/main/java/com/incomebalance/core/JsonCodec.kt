@@ -10,7 +10,8 @@ object JsonCodec {
         root.put("agency", state.agency)
         root.put("updatedAt", state.updatedAt)
         val projects = JSONArray()
-        state.projects.forEach { projects.put(projectToJson(it)) }
+        // Imported past records stay on the personal device and are never uploaded.
+        state.projects.filterNot { it.isImported() }.forEach { projects.put(projectToJson(it)) }
         root.put("projects", projects)
         val payments = JSONArray()
         state.payments.forEach { payments.put(paymentToJson(it)) }

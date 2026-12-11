@@ -5,6 +5,7 @@ import com.incomebalance.core.CloudState
 import com.incomebalance.core.CloudStore
 import com.incomebalance.core.JsonCodec
 import com.incomebalance.core.Payment
+import com.incomebalance.core.Project
 import com.incomebalance.core.ProjectStatus
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -18,11 +19,21 @@ data class AgencyState(
     val lastSyncAt: Long = 0L
 )
 
+data class PaymentClaim(
+    val projectId: String,
+    val description: String,
+    val amount: Double,
+    val claimedAt: Long
+)
+
 class AgencyRepository private constructor(context: Context) {
     private val prefs = context.applicationContext.getSharedPreferences("agency_cache", Context.MODE_PRIVATE)
 
     private val _state = MutableStateFlow(AgencyState(cloud = loadCache(), lastSyncAt = prefs.getLong("last_sync", 0L)))
     val state: StateFlow<AgencyState> = _state.asStateFlow()
+
+    private val _alerts = MutableStateFlow<List<PaymentClaim>>(emptyList())
+    val alerts: StateFlow<List<PaymentClaim>> = _alerts.asStateFlow()
 
     private fun loadCache(): CloudState {
         val raw = prefs.getString("cloud", null) ?: return CloudState()
@@ -33,10 +44,29 @@ class AgencyRepository private constructor(context: Context) {
         prefs.edit().putString("cloud", JsonCodec.cloudToJson(cloud).toString()).putLong("last_sync", System.currentTimeMillis()).apply()
     }
 
+    /** Projects the user has already been told about; anything else is a new alert. */
+    private fun seenIds(): Set<String> = prefs.getStringSet("seen", emptySet())?.toSet() ?: emptySet()
+
+    private fun markSeen(ids: Collection<String>) {
+        val next = seenIds().toMutableSet()
+        next.addAll(ids)
+        val active = _state.value.cloud.projects.map { it.id }.toSet()
+        next.retainAll(active)
+        prefs.edit().putStringSet("seen", next).apply()
+    }
+
+    /** First sync after install only remembers current projects, it does not alert about them. */
+    private fun isFirstSync(): Boolean = !prefs.getBoolean("seeded", false)
+
+    private fun setSeeded() {
+        prefs.edit().putBoolean("seeded", true).apply()
+    }
+
     suspend fun refresh(): Result<Unit> {
         _state.value = _state.value.copy(loading = true, error = null)
         return try {
             val cloud = CloudStore.fetch()
+            deliver(cloud)
             cache(cloud)
             _state.value = AgencyState(cloud = cloud, loading = false, error = null, lastSyncAt = System.currentTimeMillis())
             Result.success(Unit)
@@ -45,6 +75,29 @@ class AgencyRepository private constructor(context: Context) {
             Result.failure(e)
         }
     }
+
+    private fun deliver(cloud: CloudState) {
+        val seen = seenIds()
+        val previousStatus = _state.value.cloud.projects.associate { it.id to it.status }
+        val fresh = cloud.projects.filter { p ->
+            if (isFirstSync()) return@filter false
+            val known = previousStatus[p.id]
+            val newlyVisible = p.id !in seen || known == null
+            newlyVisible || (p.status == ProjectStatus.CLAIMED && known == ProjectStatus.DUE)
+        }
+        setSeeded()
+        if (fresh.isNotEmpty()) {
+            val claims = fresh.map { PaymentClaim(it.id, it.description, it.amount, if (it.claimedAt > 0) it.claimedAt else System.currentTimeMillis()) }
+            _alerts.value = _alerts.value + claims
+            markSeen(fresh.map { it.id })
+        }
+    }
+
+    fun dismissAlert(projectId: String) {
+        _alerts.value = _alerts.value.filterNot { it.projectId == projectId }
+    }
+
+    fun clearAlerts() { _alerts.value = emptyList() }
 
     suspend fun markPaid(projectId: String): Result<Unit> {
         val current = _state.value.cloud.projects.firstOrNull { it.id == projectId }
@@ -75,6 +128,7 @@ class AgencyRepository private constructor(context: Context) {
                 }
                 state.copy(projects = projects, payments = payments)
             }
+            markSeen(listOf(projectId))
             cache(cloud)
             _state.value = AgencyState(cloud = cloud, loading = false, error = null, lastSyncAt = System.currentTimeMillis())
             Result.success(Unit)

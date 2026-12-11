@@ -7,6 +7,11 @@ enum class TransactionType { INCOME, EXPENSE }
 
 enum class ProjectStatus { DUE, CLAIMED, VERIFIED }
 
+/** Past projects imported from the owner's records. They are already settled and stay off the cloud. */
+fun Project.isImported(): Boolean = createdAt == Long.MIN_VALUE
+
+fun Project.isSettled(): Boolean = status == ProjectStatus.VERIFIED || isImported()
+
 data class Project(
     val id: String,
     val date: String,

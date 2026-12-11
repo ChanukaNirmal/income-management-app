@@ -13,6 +13,7 @@ import com.incomebalance.core.TransactionType
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.time.LocalDate
 import java.util.UUID
 import kotlin.math.abs
 
@@ -323,9 +324,43 @@ class PersonalRepository private constructor(context: Context) {
         return imported
     }
 
+    /** Past Max projects from the owner spreadsheet. Runs once and never touches the cloud. */
+    fun importPastProjects(): Int {
+        if (db.getSetting("imported_projects", "0") == "1") return 0
+        val now = System.currentTimeMillis()
+        val today = LocalDate.now()
+        val rows = ImportedProjects.ALL.filter { !LocalDate.parse(it.date).isAfter(today) }
+        rows.forEachIndexed { index, entry ->
+            val id = "imp_" + entry.date + "_" + index
+            if (db.getProject(id) == null) {
+                db.upsertProject(
+                    Project(
+                        id = id,
+                        date = entry.date,
+                        description = entry.name,
+                        amount = entry.income.toDouble(),
+                        status = ProjectStatus.VERIFIED,
+                        verifiedAt = now,
+                        updatedAt = IMPORT_BASE + index,
+                        createdAt = Long.MIN_VALUE
+                    )
+                )
+            }
+        }
+        db.setSetting("imported_projects", "1")
+        bump()
+        return rows.size
+    }
+
+    fun importedTotals(): ImportedTotals {
+        val rows = ImportedProjects.ALL.filter { !LocalDate.parse(it.date).isAfter(LocalDate.now()) }
+        return ImportedTotals(rows.size, rows.sumOf { it.income }, rows.sumOf { it.paid })
+    }
+
     private fun bump() { _revision.value = _revision.value + 1 }
 
     companion object {
+        private const val IMPORT_BASE = 1_600_000_000_000L
         @Volatile private var instance: PersonalRepository? = null
         fun get(context: Context): PersonalRepository = instance ?: synchronized(this) {
             instance ?: PersonalRepository(context).also { instance = it }

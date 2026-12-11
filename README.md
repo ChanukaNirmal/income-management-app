@@ -14,6 +14,7 @@
 - ආරම්භක බැංකු ශේෂය සැකසීම. පෙන්වන ශේෂය = ආරම්භක ශේෂය + ලැබීම් − ගෙවීම්.
 - Manual ආදායම්/වියදම් එකතු කිරීම.
 - Max Advertising sub-orders මාසික වගු ලෙස: **දිනය | විස්තරය | මිල**.
+- පැරණි project වාර්තා (2025.07 සිට) spreadsheet එකෙන් එකවර ආයාත වේ — project 118ක්, ලැබිය යුතු **Rs. 271,500**, ලැබුණා **Rs. 213,700**, ඉතිරි **Rs. 57,800**. මේවා phone එකේ පමණක් ඇති අතර agency app එකට sync නොවේ.
 - වෙනත් ආදායම් වෙන වෙනම මාසික වගු ලෙස.
 - මාස 6ක ආදායම්/වියදම් ප්‍රවණතා, වියදම් වර්ග, project ආදායම් සහ PDF වාර්තා (save/share).
 - දත්ත phone එකේම SQLite database එකේ. බැංකු දත්ත cloud එකට නොයයි.
@@ -24,6 +25,7 @@
 - Project එකක් සඳහා **ගෙව්වා** ඔබන විට එය CLAIMED ලෙස cloud එකට යයි.
 - Personal app එකේ අදාළ බැංකු SMS එක තහවුරු කළ පසු දෙපැත්තේම VERIFIED ලෙස යාවත්කාලීන වේ.
 - Personal ගේ බැංකු ශේෂය, ගනුදෙනු, වියදම් හෝ වෙනත් ආදායම් **කිසිවක්** agency app එකට නොයයි.
+- **දැනුම්දීම් (notifications):** personal ගේ අලුත් Max project එකක් එකතු වූ විට, හෝ ගෙවා ඇති බව සලකුණු කළ විට වහාම phone notification එකක් ලැබේ. App වැසී ඇති විටත් දැනගන්නා ලෙස දෙවිනාඩි 15කට වරක් (Android අවම interval) background පරීක්ෂාවක් සිදුවේ. පළමු install සහ particular project ගැන දැන්වීමෙන් පසු නැවත නැවත දැනුම් නොදෙයි.
 
 ## APK ලබාගැනීම
 
@@ -54,7 +56,7 @@ Output:
 2. **SMS අවසරය** ලබා දෙන්න. (Android Settings → Apps → මගේ ඉපැයීම් → Permissions → SMS)
 3. අවශ්‍ය නම් Settings → **SMS නැවත scan** මගින් setup කළ පසු ලැබුණු බැංකු SMS නැවත ආයාත කරන්න.
 4. Max project එකක් Business → Max ඇණවුම් → **+** මගින් එකතු කරන්න.
-5. Agency APK එක install කර refresh කරන්න. Project එක පෙනෙනු ඇත.
+5. Agency APK එක install කරලා **දැනුම්දීම් අවසරය** ලබා දෙන්න. ඊට පසු personal app එකේ project එකක් එකතු කළ විට agency phone එකට notification එක ලැබේ.
 6. Agency එකේ **ගෙව්වා** ඔබන්න. Personal එකේ Home/Business හි තහවුරු කිරීමේ ඉල්ලීම පෙනේ.
 7. Personal එකේ **තහවුරු** ඔබා ගැළපෙන බැංකු SMS එක තහවුරු කරන්න. දෙපැත්තේම තත්ත්වය යාවත්කාලීන වේ.
 
@@ -94,6 +96,8 @@ Cloud blob ID එක `core/src/main/java/com/incomebalance/core/CloudStore.kt` �
 **Sync නොවේ:** internet connection එක සහ cloud service එක available ද බලන්න. Top bar එකේ refresh ඔබන්න. දත්ත local එකේ ආරක්ෂිතයි.
 
 **Agency app එකේ project නැත:** Personal app එකේ project එක save වී sync වී ඇත්නම්, agency app refresh කරන්න.
+
+**Notification නොලැබේ:** Agency app එකේ Android Settings → Apps → කලුමල්ලිගෙ පඩිපත → Notifications → **Project ගෙවීම්** channel එක on ද බලන්න. Battery saver/background restriction තිබෙන අවස්ථාවල background පරීක්ෂාව ප්‍රමාද විය හැක; app එක open කළ විට සහ refresh කළ විට වහාම දැනුම් දෙයි.
 
 **APK install නොවේ:** Android Settings → Install unknown apps → file manager/browser එකට අවසර දෙන්න. Android 8+ අවශ්‍යයි.
 

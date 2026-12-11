@@ -179,7 +179,8 @@ fun PersonalApp(repo: PersonalRepository) {
                     onDeleteIncome = { id ->
                         repo.deleteOtherIncome(id)
                         Toast.makeText(context, "ආදායම ඉවත් කරන ලදී", Toast.LENGTH_SHORT).show()
-                    }
+                    },
+                    importedTotals = remember(revision) { repo.importedTotals() }
                 )
                 else -> ReportsScreen(snapshot)
             }
@@ -237,6 +238,7 @@ fun PersonalApp(repo: PersonalRepository) {
                     Toast.makeText(context, "SMS $count ක් scan කරන ලදී", Toast.LENGTH_SHORT).show()
                 }
             },
+            importedSummary = remember(revision) { repo.importedTotals() },
             onSync = { syncNow() }
         )
     }

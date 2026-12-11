@@ -6,6 +6,7 @@ import com.incomebalance.personal.data.PersonalRepository
 class PersonalApplication : Application() {
     override fun onCreate() {
         super.onCreate()
-        PersonalRepository.get(this)
+        val repo = PersonalRepository.get(this)
+        repo.importPastProjects()
     }
 }

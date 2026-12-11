@@ -1,8 +1,12 @@
 package com.maxadvertising.padipata
 
+import android.Manifest
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -37,6 +41,7 @@ import com.incomebalance.core.Project
 import com.incomebalance.core.ProjectStatus
 import com.maxadvertising.padipata.data.AgencyRepository
 import com.maxadvertising.padipata.data.AgencyState
+import com.maxadvertising.padipata.data.ProjectNotifier
 import com.maxadvertising.padipata.ui.*
 import kotlinx.coroutines.launch
 
@@ -61,12 +66,31 @@ fun AgencyApp(repo: AgencyRepository) {
     val snackbar = remember { SnackbarHostState() }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var payProject by remember { mutableStateOf<Project?>(null) }
+    val alerts by repo.alerts.collectAsState()
+    var notesEnabled by remember { mutableStateOf(ProjectNotifier.canPost(context)) }
+    val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        notesEnabled = ProjectNotifier.canPost(context)
+        if (granted) scope.launch { snackbar.showSnackbar("දැනුම්දීම් සක්‍රීය විය — අලුත් project එකක් එකතු වූ විට දැනුවත් කෙරේ") }
+    }
 
-    LaunchedEffect(Unit) { repo.refresh() }
+    LaunchedEffect(Unit) {
+        repo.refresh()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !ProjectNotifier.canPost(context)) {
+            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) scope.launch { repo.refresh() }
+            if (event == Lifecycle.Event.ON_RESUME) scope.launch {
+                repo.refresh()
+                // In-app copies of anything the background worker already announced.
+                val fresh = repo.alerts.value
+                if (fresh.isNotEmpty()) {
+                    ProjectNotifier.notifyClaims(context, fresh)
+                    repo.clearAlerts()
+                }
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
@@ -113,11 +137,55 @@ fun AgencyApp(repo: AgencyRepository) {
             }
         }
     ) { padding ->
-        Box(Modifier.padding(padding).fillMaxSize()) {
-            when (tab) {
-                0 -> OverviewScreen(state, onRefresh = { scope.launch { repo.refresh() } }, onSeeProjects = { tab = 1 })
-                1 -> ProjectsScreen(state, onMarkPaid = { payProject = it })
-                else -> PaymentsScreen(state)
+        Column(Modifier.padding(padding).fillMaxSize()) {
+            if (!notesEnabled) {
+                Surface(
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFFFEF3C7),
+                    border = BorderStroke(1.dp, Color(0xFFFDE68A))
+                ) {
+                    Column(Modifier.padding(14.dp)) {
+                        Text("දැනුම්දීම් off කර ඇත", fontWeight = FontWeight.SemiBold, color = Color(0xFF92400E))
+                        Spacer(Modifier.height(4.dp))
+                        Text("අලුත් Max project එකක් පිළිබඳ දැනුවත් කිරීමට මෙය සක්‍රීය කරන්න.", style = MaterialTheme.typography.bodyMedium, color = Color(0xFF92400E))
+                        Spacer(Modifier.height(8.dp))
+                        Button(
+                            onClick = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                else scope.launch { snackbar.showSnackbar("දැනුම්දීම් phone settings තුළ සක්‍රීය කරන්න") }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB45309))
+                        ) { Text("දැනුම්දීම් සක්‍රීය කරන්න") }
+                    }
+                }
+            }
+            if (alerts.isNotEmpty()) {
+                Surface(
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    color = PurpleSoft,
+                    border = BorderStroke(1.dp, Purple.copy(alpha = 0.25f))
+                ) {
+                    Column(Modifier.padding(14.dp)) {
+                        Text("අලුත් project " + alerts.size + "ක් එකතු විය", fontWeight = FontWeight.SemiBold, color = Purple)
+                        Spacer(Modifier.height(6.dp))
+                        alerts.take(3).forEach { claim ->
+                            Text("• " + claim.description + " — " + Money.format(claim.amount), style = MaterialTheme.typography.bodyMedium, color = AgencyInk)
+                        }
+                        TextButton(
+                            onClick = { repo.clearAlerts(); tab = 1 },
+                            contentPadding = PaddingValues(0.dp)
+                        ) { Text("Projects බලන්න", color = Purple, fontWeight = FontWeight.SemiBold) }
+                    }
+                }
+            }
+            Box(Modifier.weight(1f)) {
+                when (tab) {
+                    0 -> OverviewScreen(state, onRefresh = { scope.launch { repo.refresh() } }, onSeeProjects = { tab = 1 })
+                    1 -> ProjectsScreen(state, onMarkPaid = { payProject = it })
+                    else -> PaymentsScreen(state)
+                }
             }
         }
     }

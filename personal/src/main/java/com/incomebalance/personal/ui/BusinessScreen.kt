@@ -22,6 +22,8 @@ import com.incomebalance.core.Money
 import com.incomebalance.core.Project
 import com.incomebalance.core.ProjectStatus
 import com.incomebalance.personal.data.OtherIncome
+import com.incomebalance.core.isImported
+import com.incomebalance.personal.data.ImportedTotals
 import com.incomebalance.personal.data.PersonalSnapshot
 import java.time.LocalDate
 
@@ -35,11 +37,13 @@ fun BusinessScreen(
     onAddProject: () -> Unit,
     onAddIncome: () -> Unit,
     onVerifyProject: (String) -> Unit,
-    onDeleteIncome: (String) -> Unit
+    onDeleteIncome: (String) -> Unit,
+    importedTotals: ImportedTotals? = null
 ) {
     val due = snapshot.projects.filter { it.status == ProjectStatus.DUE }.sumOf { it.amount }
     val claimed = snapshot.projects.filter { it.status == ProjectStatus.CLAIMED }.sumOf { it.amount }
-    val verified = snapshot.projects.filter { it.status == ProjectStatus.VERIFIED }.sumOf { it.amount }
+    // Imported past rows have no tracking status; "ලැබුණා" only counts real, verified projects.
+    val verified = snapshot.projects.filter { it.status == ProjectStatus.VERIFIED && !it.isImported() }.sumOf { it.amount }
     val projectMonths = snapshot.projects.map { it.date.take(7) }.distinct().sortedDescending()
     val incomeMonths = snapshot.otherIncomes.map { it.date.take(7) }.distinct().sortedDescending()
     val thisMonth = LocalDate.now().toString().take(7)
@@ -107,6 +111,20 @@ fun BusinessScreen(
                     MetricTile("මේ මාසයේ", Money.format(monthTotal), Teal, Modifier.weight(1f))
                     MetricTile("සියල්ල", Money.format(snapshot.otherIncomes.sumOf { it.amount }), IncomeGreen, Modifier.weight(1f))
                 }
+                val totals = importedTotals
+                if (totals != null) {
+                    Spacer(Modifier.height(10.dp))
+                    Surface(color = Color(0xFFFFFBEB), shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, Color(0xFFFDE68A))) {
+                        Column(Modifier.padding(14.dp)) {
+                            Text("Spreadsheet එකෙන් එකතු කළ Max ආදායම්", style = MaterialTheme.typography.labelLarge, color = Color(0xFF92400E))
+                            Spacer(Modifier.height(4.dp))
+                            Text("project " + totals.count + " • ලැබිය යුතු මුදල " + Money.format(totals.income.toDouble()), style = MaterialTheme.typography.bodyMedium, color = Color(0xFF92400E))
+                            Text("ලැබුණා " + Money.format(totals.paid.toDouble()) + " • ඉතිරි " + Money.format(totals.balance.toDouble()), style = MaterialTheme.typography.bodyMedium, color = Color(0xFF92400E))
+                            Spacer(Modifier.height(3.dp))
+                            Text("මේ පැරණි වාර්තා phone එකේ පමණක් ඇත; agency app එකට නොයයි.", style = MaterialTheme.typography.labelSmall, color = Color(0xFFB45309))
+                        }
+                    }
+                }
             }
             if (snapshot.otherIncomes.isEmpty()) {
                 item { EmptyState("තවම අනෙකුත් ආදායම් නැත", "Freelance, salary, bonus වැනි ආදායම් date සමඟ එකතු කරන්න.", "＋") }
@@ -162,7 +180,7 @@ private fun ProjectCard(project: Project, onVerify: () -> Unit) {
                     }
                 }
             }
-            if (project.status == ProjectStatus.VERIFIED) {
+            if (project.status == ProjectStatus.VERIFIED && !project.isImported()) {
                 Spacer(Modifier.height(5.dp))
                 Text("තහවුරු කළේ " + DateLabels.date(project.verifiedAt), style = MaterialTheme.typography.labelSmall, color = IncomeGreen)
             }

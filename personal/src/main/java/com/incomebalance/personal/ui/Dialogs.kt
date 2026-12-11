@@ -22,6 +22,7 @@ import com.incomebalance.core.Money
 import com.incomebalance.core.Project
 import com.incomebalance.core.ProjectStatus
 import com.incomebalance.personal.data.BankMessage
+import com.incomebalance.personal.data.ImportedTotals
 import com.incomebalance.personal.data.PersonalSnapshot
 import com.incomebalance.personal.data.SyncStatus
 import java.time.LocalDate
@@ -219,6 +220,7 @@ fun SettingsDialog(
     onSaveOpeningBalance: (Double) -> Unit,
     onRequestPermission: () -> Unit,
     onScanInbox: () -> Unit,
+    importedSummary: ImportedTotals,
     onSync: () -> Unit
 ) {
     var balance by rememberSaveable { mutableStateOf(if (snapshot.initialBalance == 0.0) "" else snapshot.initialBalance.toString()) }
@@ -270,6 +272,18 @@ fun SettingsDialog(
                 )
                 Spacer(Modifier.height(8.dp))
                 OutlinedButton(onClick = onSync, enabled = !sync.syncing) { Text(if (sync.syncing) "Sync වෙමින්..." else "දැන් sync කරන්න") }
+                Spacer(Modifier.height(18.dp))
+                HorizontalDivider()
+                Spacer(Modifier.height(14.dp))
+                Text("Max Advertising වාර්තා (Spreadsheet)", style = MaterialTheme.typography.labelLarge, color = Ink)
+                Spacer(Modifier.height(4.dp))
+                val imported = importedSummary
+                Text(
+                    "project " + imported.count + " • ලැබිය යුතු " + Money.format(imported.income.toDouble()) + " • ලැබුණා " + Money.format(imported.paid.toDouble()) + " • ඉතිරි " + Money.format(imported.balance.toDouble()),
+                    style = MaterialTheme.typography.bodyMedium, color = Muted
+                )
+                Spacer(Modifier.height(3.dp))
+                Text("මේ පැරණි වාර්තා phone එකේ පමණක් ඇත. agency app එකට sync නොවේ.", style = MaterialTheme.typography.labelSmall, color = Color(0xFF94A3B8))
                 Spacer(Modifier.height(18.dp))
                 HorizontalDivider()
                 Spacer(Modifier.height(14.dp))
