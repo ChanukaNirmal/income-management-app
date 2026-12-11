@@ -3,14 +3,16 @@ package com.maxadvertising.padipata.data
 import android.content.Context
 import com.incomebalance.core.CloudState
 import com.incomebalance.core.CloudStore
+import com.incomebalance.core.DateLabels
 import com.incomebalance.core.JsonCodec
 import com.incomebalance.core.Payment
 import com.incomebalance.core.Project
-import com.incomebalance.core.ProjectStatus
+import com.incomebalance.core.SOURCE_OWNER
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
+import java.util.UUID
 
 data class AgencyState(
     val cloud: CloudState = CloudState(),
@@ -19,11 +21,11 @@ data class AgencyState(
     val lastSyncAt: Long = 0L
 )
 
-data class PaymentClaim(
+data class NewProjectAlert(
     val projectId: String,
     val description: String,
     val amount: Double,
-    val claimedAt: Long
+    val date: String
 )
 
 class AgencyRepository private constructor(context: Context) {
@@ -32,8 +34,8 @@ class AgencyRepository private constructor(context: Context) {
     private val _state = MutableStateFlow(AgencyState(cloud = loadCache(), lastSyncAt = prefs.getLong("last_sync", 0L)))
     val state: StateFlow<AgencyState> = _state.asStateFlow()
 
-    private val _alerts = MutableStateFlow<List<PaymentClaim>>(emptyList())
-    val alerts: StateFlow<List<PaymentClaim>> = _alerts.asStateFlow()
+    private val _alerts = MutableStateFlow<List<NewProjectAlert>>(emptyList())
+    val alerts: StateFlow<List<NewProjectAlert>> = _alerts.asStateFlow()
 
     private fun loadCache(): CloudState {
         val raw = prefs.getString("cloud", null) ?: return CloudState()
@@ -44,7 +46,6 @@ class AgencyRepository private constructor(context: Context) {
         prefs.edit().putString("cloud", JsonCodec.cloudToJson(cloud).toString()).putLong("last_sync", System.currentTimeMillis()).apply()
     }
 
-    /** Projects the user has already been told about; anything else is a new alert. */
     private fun seenIds(): Set<String> = prefs.getStringSet("seen", emptySet())?.toSet() ?: emptySet()
 
     private fun markSeen(ids: Collection<String>) {
@@ -55,7 +56,6 @@ class AgencyRepository private constructor(context: Context) {
         prefs.edit().putStringSet("seen", next).apply()
     }
 
-    /** First sync after install only remembers current projects, it does not alert about them. */
     private fun isFirstSync(): Boolean = !prefs.getBoolean("seeded", false)
 
     private fun setSeeded() {
@@ -66,9 +66,11 @@ class AgencyRepository private constructor(context: Context) {
         _state.value = _state.value.copy(loading = true, error = null)
         return try {
             val cloud = CloudStore.fetch()
-            deliver(cloud)
+            val fresh = notifyNewProjects(cloud)
             cache(cloud)
             _state.value = AgencyState(cloud = cloud, loading = false, error = null, lastSyncAt = System.currentTimeMillis())
+            markSeen(cloud.liveProjects.map { it.id })
+            if (fresh.isNotEmpty()) _alerts.value = _alerts.value + fresh
             Result.success(Unit)
         } catch (e: Exception) {
             _state.value = _state.value.copy(loading = false, error = e.message ?: "Cloud connection failed")
@@ -76,21 +78,17 @@ class AgencyRepository private constructor(context: Context) {
         }
     }
 
-    private fun deliver(cloud: CloudState) {
+    /** Projects the owner has never been told about. The very first sync only records what exists. */
+    fun newProjects(cloud: CloudState): List<NewProjectAlert> {
         val seen = seenIds()
-        val previousStatus = _state.value.cloud.projects.associate { it.id to it.status }
-        val fresh = cloud.projects.filter { p ->
-            if (isFirstSync()) return@filter false
-            val known = previousStatus[p.id]
-            val newlyVisible = p.id !in seen || known == null
-            newlyVisible || (p.status == ProjectStatus.CLAIMED && known == ProjectStatus.DUE)
-        }
+        if (isFirstSync()) return emptyList()
+        return cloud.liveProjects.filter { it.id !in seen }.map { NewProjectAlert(it.id, it.description, it.amount, it.date) }
+    }
+
+    private fun notifyNewProjects(cloud: CloudState): List<NewProjectAlert> {
+        val fresh = newProjects(cloud)
         setSeeded()
-        if (fresh.isNotEmpty()) {
-            val claims = fresh.map { PaymentClaim(it.id, it.description, it.amount, if (it.claimedAt > 0) it.claimedAt else System.currentTimeMillis()) }
-            _alerts.value = _alerts.value + claims
-            markSeen(fresh.map { it.id })
-        }
+        return fresh
     }
 
     fun dismissAlert(projectId: String) {
@@ -99,36 +97,25 @@ class AgencyRepository private constructor(context: Context) {
 
     fun clearAlerts() { _alerts.value = emptyList() }
 
-    suspend fun markPaid(projectId: String): Result<Unit> {
-        val current = _state.value.cloud.projects.firstOrNull { it.id == projectId }
-            ?: return Result.failure(IllegalStateException("Project not found"))
-        if (current.status != ProjectStatus.DUE) return Result.failure(IllegalStateException("This project is not pending payment"))
+    /** Owner records a lump sum he paid; the personal app verifies it against the bank SMS. */
+    suspend fun recordPayment(amount: Double, note: String): Result<Unit> {
+        if (amount <= 0.0) return Result.failure(IllegalArgumentException("Invalid amount"))
         _state.value = _state.value.copy(loading = true, error = null)
         return try {
             val cloud = CloudStore.update { state ->
                 val now = System.currentTimeMillis()
-                val projects = state.projects.map { p ->
-                    if (p.id == projectId && p.status == ProjectStatus.DUE) {
-                        p.copy(status = ProjectStatus.CLAIMED, claimedAt = now, updatedAt = now)
-                    } else p
-                }
-                val changed = projects.firstOrNull { it.id == projectId }
-                val payments = state.payments.toMutableList()
-                if (changed != null && changed.status == ProjectStatus.CLAIMED) {
-                    val payment = Payment(
-                        id = "pay_${projectId}",
-                        projectId = projectId,
-                        amount = changed.amount,
-                        status = ProjectStatus.CLAIMED,
-                        claimedAt = changed.claimedAt,
-                        updatedAt = changed.updatedAt
-                    )
-                    val idx = payments.indexOfFirst { it.projectId == projectId }
-                    if (idx >= 0) payments[idx] = payment else payments.add(payment)
-                }
-                state.copy(projects = projects, payments = payments)
+                val payment = Payment(
+                    id = "pay_owner_" + now + "_" + UUID.randomUUID().toString().take(6),
+                    date = DateLabels.today(),
+                    amount = amount,
+                    note = note.ifBlank { "Max Advertising ගෙවීම" },
+                    verified = false,
+                    createdBy = SOURCE_OWNER,
+                    updatedAt = now,
+                    createdAt = now
+                )
+                state.copy(payments = state.payments + payment)
             }
-            markSeen(listOf(projectId))
             cache(cloud)
             _state.value = AgencyState(cloud = cloud, loading = false, error = null, lastSyncAt = System.currentTimeMillis())
             Result.success(Unit)

@@ -1,5 +1,6 @@
 package com.incomebalance.personal.data
 
+import com.incomebalance.core.Payment
 import com.incomebalance.core.Project
 
 data class Txn(
@@ -39,17 +40,23 @@ data class OtherIncome(
     val updatedAt: Long
 )
 
-data class ImportedTotals(val count: Int, val income: Long, val paid: Long) {
-    val balance: Long get() = income - paid
-}
-
 data class PersonalSnapshot(
     val initialBalance: Double,
     val setupComplete: Boolean,
     val transactions: List<Txn>,
     val messages: List<BankMessage>,
     val projects: List<Project>,
+    val payments: List<Payment>,
     val otherIncomes: List<OtherIncome>,
     val bankBalance: Double,
+    /** Total billed for Max Advertising. */
+    val billed: Double,
+    /** Money received and confirmed. */
+    val paid: Double,
+    /** Still owed by the owner. */
+    val due: Double,
     val lastSyncAt: Long
-)
+) {
+    val awaitingPayments: List<Payment> get() = payments.filterNot { it.verified }
+    val confirmedPayments: List<Payment> get() = payments.filter { it.verified }
+}

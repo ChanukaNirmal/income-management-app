@@ -23,7 +23,7 @@ object ProjectNotifier {
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         if (manager.getNotificationChannel(CHANNEL_ID) != null) return
         val channel = NotificationChannel(CHANNEL_ID, CHANNEL_NAME, NotificationManager.IMPORTANCE_HIGH).apply {
-            description = "අලුත් Max project සහ ගෙවීම් තහවුරු කිරීම් පිළිබඳ දැනුම්දීම්"
+            description = "අලුත් Max project පිළිබඳ දැනුම්දීම්"
             enableVibration(true)
         }
         manager.createNotificationChannel(channel)
@@ -34,7 +34,7 @@ object ProjectNotifier {
             ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) ==
             PackageManager.PERMISSION_GRANTED
 
-    fun notifyClaims(context: Context, claims: List<PaymentClaim>) {
+    fun notifyClaims(context: Context, claims: List<NewProjectAlert>) {
         if (claims.isEmpty()) return
         ensureChannel(context)
         if (!canPost(context)) return
@@ -46,13 +46,13 @@ object ProjectNotifier {
                 NOTIFICATION_NEW,
                 "අලුත් project එකක් — Max Advertising",
                 claim.description + " • " + Money.format(claim.amount),
-                detail = "ගෙවීමක් සලකුණු කළ පසු partner ගේ බැංකු SMS එකෙන් තහවුරු වේ."
+                detail = "මේ project එක ඔබේ app එකේ මෙම මාසයේ ලැයිස්තුවට එකතු විය."
             )
         } else {
             val title = "අලුත් project ${claims.size}ක් එකතු විය"
             val body = claims.take(3).joinToString("\n") { "• " + it.description + " — " + Money.format(it.amount) } +
                 if (claims.size > 3) "\n" + "තව " + (claims.size - 3) + "ක් ඇත" else ""
-            show(context, NOTIFICATION_NEW, title, body, detail = "මුළු මුදල " + Money.format(total))
+            show(context, NOTIFICATION_NEW, title, body, detail = "එකතු වූ මුළු මුදල " + Money.format(total))
         }
     }
 

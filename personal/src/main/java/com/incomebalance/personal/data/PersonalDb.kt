@@ -6,9 +6,9 @@ import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.incomebalance.core.Project
-import com.incomebalance.core.ProjectStatus
+import com.incomebalance.core.Payment
 
-class PersonalDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NAME, null, 1) {
+class PersonalDb(context: Context) : SQLiteOpenHelper(context.applicationContext, NAME, null, 2) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("""
@@ -43,20 +43,8 @@ class PersonalDb(context: Context) : SQLiteOpenHelper(context.applicationContext
             )
         """.trimIndent())
         db.execSQL("CREATE INDEX idx_msg_time ON bank_messages(received_at)")
-        db.execSQL("""
-            CREATE TABLE projects (
-                id TEXT PRIMARY KEY,
-                date TEXT NOT NULL,
-                description TEXT NOT NULL,
-                amount REAL NOT NULL,
-                status TEXT NOT NULL,
-                claimed_at INTEGER NOT NULL DEFAULT 0,
-                verified_at INTEGER NOT NULL DEFAULT 0,
-                verification_sms_id TEXT,
-                updated_at INTEGER NOT NULL,
-                created_at INTEGER NOT NULL
-            )
-        """.trimIndent())
+        db.execSQL(CREATE_PROJECTS)
+        db.execSQL(CREATE_PAYMENTS)
         db.execSQL("""
             CREATE TABLE other_incomes (
                 id TEXT PRIMARY KEY,
@@ -71,7 +59,16 @@ class PersonalDb(context: Context) : SQLiteOpenHelper(context.applicationContext
         db.execSQL("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            // Payments are their own ledger now, so projects no longer carry a payment status.
+            db.execSQL("DROP TABLE IF EXISTS projects")
+            db.execSQL(CREATE_PROJECTS)
+            db.execSQL(CREATE_PAYMENTS)
+            db.execSQL("DELETE FROM settings WHERE key IN ('imported_projects', 'last_sync')")
+            db.execSQL("UPDATE bank_messages SET matched_payment_id=NULL")
+        }
+    }
 
     fun getSetting(key: String, default: String = ""): String {
         readableDatabase.query("settings", arrayOf("value"), "key=?", arrayOf(key), null, null, null).use { c ->
@@ -155,13 +152,40 @@ class PersonalDb(context: Context) : SQLiteOpenHelper(context.applicationContext
             put("date", p.date)
             put("description", p.description)
             put("amount", p.amount)
-            put("status", p.status.name)
-            put("claimed_at", p.claimedAt)
-            put("verified_at", p.verifiedAt)
-            put("verification_sms_id", p.verificationSmsId)
+            put("imported", if (p.imported) 1 else 0)
+            put("deleted", if (p.deleted) 1 else 0)
             put("updated_at", p.updatedAt)
             put("created_at", p.createdAt)
         }, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun upsertPayment(p: Payment) {
+        writableDatabase.insertWithOnConflict("payments", null, ContentValues().apply {
+            put("id", p.id)
+            put("date", p.date)
+            put("amount", p.amount)
+            put("note", p.note)
+            put("verified", if (p.verified) 1 else 0)
+            put("created_by", p.createdBy)
+            put("verified_at", p.verifiedAt)
+            put("deleted", if (p.deleted) 1 else 0)
+            put("updated_at", p.updatedAt)
+            put("created_at", p.createdAt)
+        }, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun getPayments(): List<Payment> {
+        readableDatabase.query("payments", null, null, null, null, null, "date DESC, created_at DESC").use { c ->
+            val out = ArrayList<Payment>(c.count)
+            while (c.moveToNext()) out.add(c.toPayment())
+            return out
+        }
+    }
+
+    fun getPayment(id: String): Payment? {
+        readableDatabase.query("payments", null, "id=?", arrayOf(id), null, null, null).use { c ->
+            return if (c.moveToFirst()) c.toPayment() else null
+        }
     }
 
     fun getProjects(): List<Project> {
@@ -234,10 +258,21 @@ class PersonalDb(context: Context) : SQLiteOpenHelper(context.applicationContext
         date = getString(getColumnIndexOrThrow("date")),
         description = getString(getColumnIndexOrThrow("description")),
         amount = getDouble(getColumnIndexOrThrow("amount")),
-        status = runCatching { ProjectStatus.valueOf(getString(getColumnIndexOrThrow("status"))) }.getOrDefault(ProjectStatus.DUE),
-        claimedAt = getLong(getColumnIndexOrThrow("claimed_at")),
+        imported = getInt(getColumnIndexOrThrow("imported")) == 1,
+        deleted = getInt(getColumnIndexOrThrow("deleted")) == 1,
+        updatedAt = getLong(getColumnIndexOrThrow("updated_at")),
+        createdAt = getLong(getColumnIndexOrThrow("created_at"))
+    )
+
+    private fun Cursor.toPayment() = Payment(
+        id = getString(getColumnIndexOrThrow("id")),
+        date = getString(getColumnIndexOrThrow("date")),
+        amount = getDouble(getColumnIndexOrThrow("amount")),
+        note = getString(getColumnIndexOrThrow("note")),
+        verified = getInt(getColumnIndexOrThrow("verified")) == 1,
+        createdBy = getString(getColumnIndexOrThrow("created_by")),
         verifiedAt = getLong(getColumnIndexOrThrow("verified_at")),
-        verificationSmsId = getString(getColumnIndexOrThrow("verification_sms_id")),
+        deleted = getInt(getColumnIndexOrThrow("deleted")) == 1,
         updatedAt = getLong(getColumnIndexOrThrow("updated_at")),
         createdAt = getLong(getColumnIndexOrThrow("created_at"))
     )
@@ -252,5 +287,35 @@ class PersonalDb(context: Context) : SQLiteOpenHelper(context.applicationContext
         updatedAt = getLong(getColumnIndexOrThrow("updated_at"))
     )
 
-    companion object { private const val NAME = "income_balance.db" }
+    companion object {
+        private const val NAME = "income_balance.db"
+
+        private val CREATE_PROJECTS = """
+            CREATE TABLE IF NOT EXISTS projects (
+                id TEXT PRIMARY KEY,
+                date TEXT NOT NULL,
+                description TEXT NOT NULL,
+                amount REAL NOT NULL,
+                imported INTEGER NOT NULL DEFAULT 0,
+                deleted INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL,
+                created_at INTEGER NOT NULL
+            )
+        """.trimIndent()
+
+        private val CREATE_PAYMENTS = """
+            CREATE TABLE IF NOT EXISTS payments (
+                id TEXT PRIMARY KEY,
+                date TEXT NOT NULL,
+                amount REAL NOT NULL,
+                note TEXT NOT NULL DEFAULT '',
+                verified INTEGER NOT NULL DEFAULT 0,
+                created_by TEXT NOT NULL,
+                verified_at INTEGER NOT NULL DEFAULT 0,
+                deleted INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL,
+                created_at INTEGER NOT NULL
+            )
+        """.trimIndent()
+    }
 }

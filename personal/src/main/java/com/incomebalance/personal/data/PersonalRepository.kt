@@ -4,10 +4,9 @@ import android.content.Context
 import android.provider.Telephony
 import com.incomebalance.core.CloudStore
 import com.incomebalance.core.DateLabels
-import com.incomebalance.core.Money
 import com.incomebalance.core.Payment
 import com.incomebalance.core.Project
-import com.incomebalance.core.ProjectStatus
+import com.incomebalance.core.SOURCE_ME
 import com.incomebalance.core.SmsParser
 import com.incomebalance.core.TransactionType
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,14 +37,22 @@ class PersonalRepository private constructor(context: Context) {
         val txns = db.getTransactions()
         val income = txns.filter { it.type == "INCOME" }.sumOf { it.amount }
         val expense = txns.filter { it.type == "EXPENSE" }.sumOf { it.amount }
+        val projects = db.getProjects().filterNot { it.deleted }
+        val payments = db.getPayments().filterNot { it.deleted }
+        val billed = projects.sumOf { it.amount }
+        val paid = payments.filter { it.verified }.sumOf { it.amount }
         return PersonalSnapshot(
             initialBalance = initial,
             setupComplete = db.getSetting("setup_complete", "0") == "1",
             transactions = txns,
             messages = db.getBankMessages(),
-            projects = db.getProjects(),
+            projects = projects,
+            payments = payments,
             otherIncomes = db.getOtherIncomes(),
             bankBalance = initial + income - expense,
+            billed = billed,
+            paid = paid,
+            due = billed - paid,
             lastSyncAt = db.getSetting("last_sync", "0").toLongOrNull() ?: 0L
         )
     }
@@ -111,7 +118,6 @@ class PersonalRepository private constructor(context: Context) {
             date = date,
             description = description,
             amount = amount,
-            status = ProjectStatus.DUE,
             updatedAt = now,
             createdAt = now
         )
@@ -122,32 +128,85 @@ class PersonalRepository private constructor(context: Context) {
 
     fun updateProject(id: String, date: String, description: String, amount: Double) {
         val old = db.getProject(id) ?: return
-        if (old.status != ProjectStatus.DUE) return
         db.upsertProject(old.copy(date = date, description = description, amount = amount, updatedAt = System.currentTimeMillis()))
+        bump()
+    }
+
+    /** Keeps a tombstone so the deletion also reaches the owner's phone. */
+    fun deleteProject(id: String) {
+        val old = db.getProject(id) ?: return
+        db.upsertProject(old.copy(deleted = true, updatedAt = System.currentTimeMillis()))
+        bump()
+    }
+
+    fun addPayment(date: String, amount: Double, note: String, verified: Boolean, createdBy: String = SOURCE_ME): Payment {
+        val now = System.currentTimeMillis()
+        val payment = Payment(
+            id = UUID.randomUUID().toString(),
+            date = date,
+            amount = amount,
+            note = note,
+            verified = verified,
+            createdBy = createdBy,
+            verifiedAt = if (verified) now else 0L,
+            updatedAt = now,
+            createdAt = now
+        )
+        db.upsertPayment(payment)
+        bump()
+        return payment
+    }
+
+    fun updatePayment(id: String, date: String, amount: Double, note: String) {
+        val old = db.getPayment(id) ?: return
+        db.upsertPayment(old.copy(date = date, amount = amount, note = note, updatedAt = System.currentTimeMillis()))
+        bump()
+    }
+
+    fun deletePayment(id: String) {
+        val old = db.getPayment(id) ?: return
+        db.upsertPayment(old.copy(deleted = true, updatedAt = System.currentTimeMillis()))
         bump()
     }
 
     suspend fun syncCloud(): Result<Unit> {
         _sync.value = _sync.value.copy(syncing = true, error = null)
         return try {
-            var remote = CloudStore.fetch()
-            val local = db.getProjects()
-            val localNewer = local.filter { lp ->
+            val remote = CloudStore.fetch()
+            val localProjects = db.getProjects()
+            val localPayments = db.getPayments()
+            val newerProjects = localProjects.filter { lp ->
                 val rp = remote.projects.firstOrNull { it.id == lp.id }
                 rp == null || lp.updatedAt > rp.updatedAt
             }
-            if (localNewer.isNotEmpty()) {
-                remote = CloudStore.update { current ->
-                    val map = current.projects.associateBy { it.id }.toMutableMap()
-                    localNewer.forEach { lp ->
-                        val rp = map[lp.id]
-                        if (rp == null || lp.updatedAt > rp.updatedAt) map[lp.id] = lp
-                    }
-                    val projects = map.values.sortedWith(compareByDescending<Project> { it.date }.thenByDescending { it.createdAt })
-                    current.copy(projects = projects, payments = rebuildPayments(projects))
-                }
+            val newerPayments = localPayments.filter { lp ->
+                val rp = remote.payments.firstOrNull { it.id == lp.id }
+                rp == null || lp.updatedAt > rp.updatedAt
             }
-            remote.projects.forEach { db.upsertProject(it) }
+            val merged = if (newerProjects.isEmpty() && newerPayments.isEmpty()) remote else CloudStore.update { current ->
+                val projects = current.projects.associateBy { it.id }.toMutableMap()
+                newerProjects.forEach { lp ->
+                    val rp = projects[lp.id]
+                    if (rp == null || lp.updatedAt > rp.updatedAt) projects[lp.id] = lp
+                }
+                val payments = current.payments.associateBy { it.id }.toMutableMap()
+                newerPayments.forEach { lp ->
+                    val rp = payments[lp.id]
+                    if (rp == null || lp.updatedAt > rp.updatedAt) payments[lp.id] = lp
+                }
+                current.copy(
+                    projects = projects.values.sortedWith(compareByDescending<Project> { it.date }.thenByDescending { it.createdAt }),
+                    payments = payments.values.sortedWith(compareByDescending<Payment> { it.date }.thenByDescending { it.createdAt })
+                )
+            }
+            merged.projects.forEach { rp ->
+                val local = db.getProject(rp.id)
+                if (local == null || rp.updatedAt >= local.updatedAt) db.upsertProject(rp)
+            }
+            merged.payments.forEach { rp ->
+                val local = db.getPayment(rp.id)
+                if (local == null || rp.updatedAt >= local.updatedAt) db.upsertPayment(rp)
+            }
             val now = System.currentTimeMillis()
             db.setSetting("last_sync", now.toString())
             _sync.value = SyncStatus(syncing = false, error = null, lastSyncAt = now)
@@ -157,21 +216,6 @@ class PersonalRepository private constructor(context: Context) {
             val message = e.message ?: "Sync failed"
             _sync.value = SyncStatus(syncing = false, error = message)
             Result.failure(e)
-        }
-    }
-
-    private fun rebuildPayments(projects: List<Project>): List<Payment> {
-        return projects.filter { it.status != ProjectStatus.DUE }.map { p ->
-            Payment(
-                id = "pay_${p.id}",
-                projectId = p.id,
-                amount = p.amount,
-                status = p.status,
-                claimedAt = p.claimedAt,
-                verifiedAt = p.verifiedAt,
-                verifiedSmsId = p.verificationSmsId,
-                updatedAt = p.updatedAt
-            )
         }
     }
 
@@ -217,83 +261,67 @@ class PersonalRepository private constructor(context: Context) {
             )
         )
         if (isIncome) {
-            val claim = findClaimForAmount(parsedAmount, receivedAt)
-            if (claim != null) db.updateMessageMatch(stableId, "pay_${claim.id}")
+            val claim = findPaymentForAmount(parsedAmount, receivedAt)
+            if (claim != null) db.updateMessageMatch(stableId, claim.id)
         }
         bump()
         return true
     }
 
-    private fun findClaimForAmount(amount: Double, receivedAt: Long): Project? {
-        return db.getProjects()
-            .filter { it.status == ProjectStatus.CLAIMED && abs(it.amount - amount) < 0.01 }
-            .filter { receivedAt >= it.claimedAt - 86_400_000L }
-            .minByOrNull { abs(it.claimedAt - receivedAt) }
-    }
+    /** A payment the owner recorded that matches this bank credit, if one is waiting. */
+    private fun findPaymentForAmount(amount: Double, receivedAt: Long): Payment? = db.getPayments()
+        .filter { !it.deleted && !it.verified && abs(it.amount - amount) < 0.01 }
+        .filter { receivedAt >= paymentAnchor(it) - 3 * 86_400_000L }
+        .minByOrNull { abs(paymentAnchor(it) - receivedAt) }
 
-    fun matchingMessage(project: Project): BankMessage? {
-        val linked = db.getBankMessages().firstOrNull { it.matchedPaymentId == "pay_${project.id}" }
+    private fun paymentAnchor(p: Payment): Long = p.createdAt.takeIf { it > 0L } ?: System.currentTimeMillis()
+
+    fun matchingMessage(payment: Payment): BankMessage? {
+        val linked = db.getBankMessages().firstOrNull { it.matchedPaymentId == payment.id }
         if (linked != null) return linked
         return db.getBankMessages()
-            .filter { it.parsedType == "INCOME" && it.amount != null && abs(it.amount - project.amount) < 0.01 }
-            .filter { it.receivedAt >= project.claimedAt - 86_400_000L }
+            .filter { it.parsedType == "INCOME" && it.amount != null && abs(it.amount - payment.amount) < 0.01 }
             .filter { it.matchedPaymentId == null }
-            .minByOrNull { abs(it.receivedAt - project.claimedAt) }
+            .filter { abs(it.receivedAt - paymentAnchor(payment)) <= 5 * 86_400_000L }
+            .minByOrNull { abs(it.receivedAt - paymentAnchor(payment)) }
     }
 
-    suspend fun verifyProject(projectId: String, smsId: String?, allowWithoutSms: Boolean = false): Result<Unit> {
-        val project = db.getProject(projectId) ?: return Result.failure(IllegalStateException("Project not found"))
-        if (project.status != ProjectStatus.CLAIMED) return Result.failure(IllegalStateException("This payment is not awaiting verification"))
+    /** Only I can confirm a payment, and that is what moves the owner's due/paid figures. */
+    suspend fun verifyPayment(paymentId: String, smsId: String?, allowWithoutSms: Boolean = false): Result<Unit> {
+        val payment = db.getPayment(paymentId) ?: return Result.failure(IllegalStateException("Payment not found"))
+        if (payment.verified) return Result.success(Unit)
         val message = smsId?.let { db.getBankMessage(it) }
         if (message == null && !allowWithoutSms) return Result.failure(IllegalStateException("A matching bank SMS is required"))
         val now = System.currentTimeMillis()
-        val verified = project.copy(
-            status = ProjectStatus.VERIFIED,
-            verifiedAt = now,
-            verificationSmsId = message?.id,
-            updatedAt = now
-        )
-        db.upsertProject(verified)
+        val verified = payment.copy(verified = true, verifiedAt = now, updatedAt = now)
+        db.upsertPayment(verified)
         if (message != null) {
-            db.updateMessageMatch(message.id, "pay_${project.id}")
-            db.updateTransactionLink(message.id, "pay_${project.id}")
+            db.updateMessageMatch(message.id, payment.id)
+            db.updateTransactionLink(message.id, payment.id)
         } else {
             db.insertTransaction(
                 Txn(
                     id = UUID.randomUUID().toString(),
                     type = "INCOME",
-                    amount = project.amount,
-                    description = "Max Advertising • ${project.description}",
+                    amount = payment.amount,
+                    description = "Max Advertising • " + payment.note.ifBlank { "Payment" },
                     category = "Project payment",
                     source = "PROJECT_VERIFY",
                     smsId = null,
                     bank = "Max Advertising",
                     occurredAt = now,
                     createdAt = now,
-                    linkedPaymentId = "pay_${project.id}"
+                    linkedPaymentId = payment.id
                 )
             )
         }
         bump()
         return runCatching {
             CloudStore.update { state ->
-                val projects = state.projects.toMutableList()
-                val pidx = projects.indexOfFirst { it.id == project.id }
-                if (pidx >= 0) projects[pidx] = verified else projects.add(verified)
-                val payments = state.payments.toMutableList()
-                val idx = payments.indexOfFirst { it.projectId == project.id }
-                val payment = Payment(
-                    id = "pay_${project.id}",
-                    projectId = project.id,
-                    amount = project.amount,
-                    status = ProjectStatus.VERIFIED,
-                    claimedAt = project.claimedAt,
-                    verifiedAt = now,
-                    verifiedSmsId = message?.id,
-                    updatedAt = now
-                )
-                if (idx >= 0) payments[idx] = payment else payments.add(payment)
-                state.copy(projects = projects, payments = payments)
+                val payments = state.payments.associateBy { it.id }.toMutableMap()
+                val remote = payments[payment.id]
+                if (remote == null || verified.updatedAt >= remote.updatedAt) payments[payment.id] = verified
+                state.copy(payments = payments.values.sortedByDescending { it.date })
             }
             db.setSetting("last_sync", System.currentTimeMillis().toString())
             _sync.value = SyncStatus(lastSyncAt = System.currentTimeMillis())
@@ -324,7 +352,7 @@ class PersonalRepository private constructor(context: Context) {
         return imported
     }
 
-    /** Past Max projects from the owner spreadsheet. Runs once and never touches the cloud. */
+    /** Past Max projects from the owner spreadsheet, plus the payments already received. */
     fun importPastProjects(): Int {
         if (db.getSetting("imported_projects", "0") == "1") return 0
         val now = System.currentTimeMillis()
@@ -339,28 +367,38 @@ class PersonalRepository private constructor(context: Context) {
                         date = entry.date,
                         description = entry.name,
                         amount = entry.income.toDouble(),
-                        status = ProjectStatus.VERIFIED,
-                        verifiedAt = now,
+                        imported = true,
                         updatedAt = IMPORT_BASE + index,
-                        createdAt = Long.MIN_VALUE
+                        createdAt = IMPORT_BASE + index
                     )
                 )
             }
+        }
+        val paidTotal = rows.sumOf { it.paid }.toDouble()
+        if (paidTotal > 0.0 && db.getPayment(HISTORY_PAYMENT_ID) == null) {
+            db.upsertPayment(
+                Payment(
+                    id = HISTORY_PAYMENT_ID,
+                    date = "2026-11-30",
+                    amount = paidTotal,
+                    note = "මේ වසරේ project වලට ලැබුණු මුදල් (spreadsheet)",
+                    verified = true,
+                    verifiedAt = now,
+                    updatedAt = now,
+                    createdAt = now
+                )
+            )
         }
         db.setSetting("imported_projects", "1")
         bump()
         return rows.size
     }
 
-    fun importedTotals(): ImportedTotals {
-        val rows = ImportedProjects.ALL.filter { !LocalDate.parse(it.date).isAfter(LocalDate.now()) }
-        return ImportedTotals(rows.size, rows.sumOf { it.income }, rows.sumOf { it.paid })
-    }
-
     private fun bump() { _revision.value = _revision.value + 1 }
 
     companion object {
         private const val IMPORT_BASE = 1_600_000_000_000L
+        private const val HISTORY_PAYMENT_ID = "pay_spreadsheet_history"
         @Volatile private var instance: PersonalRepository? = null
         fun get(context: Context): PersonalRepository = instance ?: synchronized(this) {
             instance ?: PersonalRepository(context).also { instance = it }

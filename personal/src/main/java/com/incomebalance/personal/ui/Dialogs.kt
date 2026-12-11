@@ -19,10 +19,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.incomebalance.core.DateLabels
 import com.incomebalance.core.Money
+import com.incomebalance.core.Payment
 import com.incomebalance.core.Project
-import com.incomebalance.core.ProjectStatus
 import com.incomebalance.personal.data.BankMessage
-import com.incomebalance.personal.data.ImportedTotals
 import com.incomebalance.personal.data.PersonalSnapshot
 import com.incomebalance.personal.data.SyncStatus
 import java.time.LocalDate
@@ -74,14 +73,14 @@ fun AddTransactionDialog(onDismiss: () -> Unit, onSave: (String, Double, String,
 }
 
 @Composable
-fun AddProjectDialog(onDismiss: () -> Unit, onSave: (String, String, Double) -> Unit) {
-    var date by rememberSaveable { mutableStateOf(DateLabels.today()) }
-    var description by rememberSaveable { mutableStateOf("") }
-    var amount by rememberSaveable { mutableStateOf("") }
+fun ProjectDialog(project: Project?, onDismiss: () -> Unit, onSave: (String, String, Double) -> Unit) {
+    var date by rememberSaveable(project?.id) { mutableStateOf(project?.date ?: DateLabels.today()) }
+    var description by rememberSaveable(project?.id) { mutableStateOf(project?.description ?: "") }
+    var amount by rememberSaveable(project?.id) { mutableStateOf(project?.amount?.let { Money.plain(it) } ?: "") }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Max project එකක් එකතු කරන්න", fontWeight = FontWeight.Bold) },
+        title = { Text(if (project == null) "Max project එකක් එකතු කරන්න" else "Project එක වෙනස් කරන්න", fontWeight = FontWeight.Bold) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text("මේ project එක agency app එකට sync වේ. ඔබේ බැංකු ගනුදෙනු sync නොවේ.", style = MaterialTheme.typography.bodyMedium, color = Muted)
@@ -112,6 +111,56 @@ fun AddProjectDialog(onDismiss: () -> Unit, onSave: (String, String, Double) -> 
                 else if (description.isBlank()) error = "විස්තරය ඇතුළත් කරන්න"
                 else if (value == null || value <= 0.0) error = "වලංගු මිලක් ඇතුළත් කරන්න"
                 else onSave(parsed.toString(), description.trim(), value)
+            }) { Text("සුරකින්න") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("අවලංගු") } }
+    )
+}
+
+@Composable
+fun PaymentDialog(payment: Payment?, onDismiss: () -> Unit, onSave: (String, Double, String, Boolean) -> Unit) {
+    var date by rememberSaveable(payment?.id) { mutableStateOf(payment?.date ?: DateLabels.today()) }
+    var amount by rememberSaveable(payment?.id) { mutableStateOf(payment?.amount?.let { Money.plain(it) } ?: "") }
+    var note by rememberSaveable(payment?.id) { mutableStateOf(payment?.note ?: "") }
+    var verified by rememberSaveable(payment?.id) { mutableStateOf(payment?.verified ?: false) }
+    var error by rememberSaveable { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (payment == null) "ලැබුණු ගෙවීමක් සටහන් කරන්න" else "ගෙවීම වෙනස් කරන්න", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text("ආයතනයේ අයිතිකරු මාසෙකට වරක් දෙන ගෙවීම් මෙහි සටහන් වේ. තහවුරු කළ ගෙවීම් ඉතිරි මුදලෙන් අඩු වේ.", style = MaterialTheme.typography.bodyMedium, color = Muted)
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(value = date, onValueChange = { date = it }, label = { Text("දිනය (YYYY-MM-DD)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = amount,
+                    onValueChange = { amount = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' } },
+                    label = { Text("මුදල (Rs.)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("සටහන (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(checked = verified, onCheckedChange = { verified = it })
+                    Text("බැංකු ගිණුමට ලැබී ඇත (තහවුරු)", style = MaterialTheme.typography.bodyMedium, color = Ink)
+                }
+                if (error != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(error!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                val value = amount.replace(",", "").toDoubleOrNull()
+                val parsed = runCatching { LocalDate.parse(date) }.getOrNull()
+                if (parsed == null) error = "දිනය YYYY-MM-DD ලෙස ඇතුළත් කරන්න"
+                else if (value == null || value <= 0.0) error = "වලංගු මුදලක් ඇතුළත් කරන්න"
+                else onSave(parsed.toString(), value, note.trim(), verified)
             }) { Text("සුරකින්න") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("අවලංගු") } }
@@ -167,17 +216,17 @@ fun AddIncomeDialog(onDismiss: () -> Unit, onSave: (String, String, String, Doub
 }
 
 @Composable
-fun VerifyPaymentDialog(project: Project, message: BankMessage?, onDismiss: () -> Unit, onConfirm: (String?) -> Unit) {
+fun VerifyPaymentDialog(payment: Payment, message: BankMessage?, onDismiss: () -> Unit, onConfirm: (String?) -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("ලැබුණු ගෙවීම තහවුරු කරන්න", fontWeight = FontWeight.Bold) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text(project.description, style = MaterialTheme.typography.titleMedium, color = Ink)
+                Text(payment.note.ifBlank { "Max Advertising ගෙවීම" }, style = MaterialTheme.typography.titleMedium, color = Ink)
                 Spacer(Modifier.height(3.dp))
-                Text(Money.format(project.amount), style = MaterialTheme.typography.headlineSmall, color = Teal)
+                Text(Money.format(payment.amount), style = MaterialTheme.typography.headlineSmall, color = Teal)
                 Spacer(Modifier.height(5.dp))
-                Text("Max Advertising • ගෙවීම claim කළ දිනය " + DateLabels.date(project.claimedAt), style = MaterialTheme.typography.bodyMedium, color = Muted)
+                Text("අයිතිකරු සටහන් කළ දිනය " + DateLabels.shortDate(payment.date), style = MaterialTheme.typography.bodyMedium, color = Muted)
                 Spacer(Modifier.height(14.dp))
                 if (message != null) {
                     Text("ගැළපෙන බැංකු SMS එක", style = MaterialTheme.typography.labelLarge, color = IncomeGreen)
@@ -220,7 +269,6 @@ fun SettingsDialog(
     onSaveOpeningBalance: (Double) -> Unit,
     onRequestPermission: () -> Unit,
     onScanInbox: () -> Unit,
-    importedSummary: ImportedTotals,
     onSync: () -> Unit
 ) {
     var balance by rememberSaveable { mutableStateOf(if (snapshot.initialBalance == 0.0) "" else snapshot.initialBalance.toString()) }
@@ -275,15 +323,14 @@ fun SettingsDialog(
                 Spacer(Modifier.height(18.dp))
                 HorizontalDivider()
                 Spacer(Modifier.height(14.dp))
-                Text("Max Advertising වාර්තා (Spreadsheet)", style = MaterialTheme.typography.labelLarge, color = Ink)
+                Text("Max Advertising ගිණුම", style = MaterialTheme.typography.labelLarge, color = Ink)
                 Spacer(Modifier.height(4.dp))
-                val imported = importedSummary
                 Text(
-                    "project " + imported.count + " • ලැබිය යුතු " + Money.format(imported.income.toDouble()) + " • ලැබුණා " + Money.format(imported.paid.toDouble()) + " • ඉතිරි " + Money.format(imported.balance.toDouble()),
+                    "මුළු ඇණවුම් " + Money.format(snapshot.billed) + " • ලැබුණා " + Money.format(snapshot.paid) + " • ඉතිරි " + Money.format(snapshot.due),
                     style = MaterialTheme.typography.bodyMedium, color = Muted
                 )
                 Spacer(Modifier.height(3.dp))
-                Text("මේ පැරණි වාර්තා phone එකේ පමණක් ඇත. agency app එකට sync නොවේ.", style = MaterialTheme.typography.labelSmall, color = Color(0xFF94A3B8))
+                Text("ඔබ තහවුරු කරන ගෙවීම් අනුව යාවත්කාලීන වේ. මේ ගණනය agency app එකේ ද පෙනේ.", style = MaterialTheme.typography.labelSmall, color = Color(0xFF94A3B8))
                 Spacer(Modifier.height(18.dp))
                 HorizontalDivider()
                 Spacer(Modifier.height(14.dp))

@@ -23,7 +23,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.incomebalance.core.DateLabels
 import com.incomebalance.core.Money
-import com.incomebalance.core.ProjectStatus
 import com.incomebalance.personal.data.PersonalSnapshot
 import com.incomebalance.personal.data.SyncStatus
 import java.time.Instant
@@ -41,13 +40,13 @@ fun HomeScreen(
     onOpenMessages: () -> Unit,
     onOpenBusiness: () -> Unit,
     onRequestSms: () -> Unit,
-    onVerifyProject: (String) -> Unit
+    onVerifyPayment: (String) -> Unit
 ) {
     val thisMonth = LocalDate.now().toString().take(7)
     val monthly = snapshot.transactions.filter { monthKeyOf(it.occurredAt) == thisMonth }
     val income = monthly.filter { it.type == "INCOME" }.sumOf { it.amount }
     val expense = monthly.filter { it.type == "EXPENSE" }.sumOf { it.amount }
-    val pending = snapshot.projects.filter { it.status == ProjectStatus.CLAIMED }
+    val pending = snapshot.awaitingPayments
     val bars = monthRange(6).map { mk ->
         val t = snapshot.transactions.filter { monthKeyOf(it.occurredAt) == mk }
         MonthBar(
@@ -101,6 +100,12 @@ fun HomeScreen(
                 }
             }
         }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MetricTile("Max ලැබුණා", Money.format(snapshot.paid), IncomeGreen, Modifier.weight(1f))
+                MetricTile("Max ඉතිරි", Money.format(snapshot.due), Color(0xFFB45309), Modifier.weight(1f))
+            }
+        }
         if (pending.isNotEmpty()) {
             item {
                 Surface(color = Color(0xFFECFDF5), shape = RoundedCornerShape(18.dp), border = BorderStroke(1.dp, Color(0xFFA7F3D0))) {
@@ -113,10 +118,10 @@ fun HomeScreen(
                         pending.take(2).forEach { p ->
                             Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
-                                    Text(p.description, style = MaterialTheme.typography.bodyMedium, color = Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(p.note.ifBlank { "අයිතිකරු ගෙවීම" }, style = MaterialTheme.typography.bodyMedium, color = Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(Money.format(p.amount), style = MaterialTheme.typography.labelSmall, color = Muted)
                                 }
-                                TextButton(onClick = { onVerifyProject(p.id) }) { Text("තහවුරු කරන්න") }
+                                TextButton(onClick = { onVerifyPayment(p.id) }) { Text("තහවුරු කරන්න") }
                             }
                         }
                         if (pending.size > 2) TextButton(onClick = onOpenBusiness) { Text("සියල්ල බලන්න") }
@@ -154,7 +159,7 @@ fun HomeScreen(
         }
         item {
             Text(
-                "බැංකු ශේෂය = ආරම්භක ශේෂය + ලැබීම් − ගෙවීම්. Max project ගෙවීම් SMS මගින් තහවුරු කරන්න.",
+                "බැංකු ශේෂය = ආරම්භක ශේෂය + ලැබීම් − ගෙවීම්. Max ගෙවීම් මාසිකව ලැබෙන නිසා ඒවා වෙනම පෙන්වයි.",
                 style = MaterialTheme.typography.labelSmall, color = Color(0xFF94A3B8), modifier = Modifier.padding(vertical = 8.dp)
             )
         }

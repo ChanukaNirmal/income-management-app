@@ -30,7 +30,6 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
-import com.incomebalance.core.ProjectStatus
 import com.incomebalance.personal.data.PersonalRepository
 import com.incomebalance.personal.ui.*
 import kotlinx.coroutines.Dispatchers
@@ -64,9 +63,14 @@ fun PersonalApp(repo: PersonalRepository) {
     var businessMode by rememberSaveable { mutableStateOf(BusinessMode.PROJECTS) }
     var showAddTxn by remember { mutableStateOf(false) }
     var showAddProject by remember { mutableStateOf(false) }
+    var editingProjectId by remember { mutableStateOf<String?>(null) }
+    var showAddPayment by remember { mutableStateOf(false) }
+    var editingPaymentId by remember { mutableStateOf<String?>(null) }
     var showAddIncome by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
-    var selectedProjectId by remember { mutableStateOf<String?>(null) }
+    var selectedPaymentId by remember { mutableStateOf<String?>(null) }
+    var pendingDelete by remember { mutableStateOf<String?>(null) }
+    var confirmDelete by remember { mutableStateOf<String?>(null) }
     var permissionRefresh by remember { mutableIntStateOf(0) }
 
     val smsPermissions = arrayOf(Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_SMS)
@@ -151,7 +155,10 @@ fun PersonalApp(repo: PersonalRepository) {
                     Icon(Icons.Filled.Add, contentDescription = "Add transaction", tint = Color.White)
                 }
                 2 -> FloatingActionButton(
-                    onClick = { if (businessMode == BusinessMode.PROJECTS) showAddProject = true else showAddIncome = true },
+                    onClick = {
+                        if (businessMode == BusinessMode.INCOME) showAddIncome = true
+                        else showAddPayment = true
+                    },
                     containerColor = Teal
                 ) { Icon(Icons.Filled.Add, contentDescription = "Add", tint = Color.White) }
             }
@@ -166,7 +173,7 @@ fun PersonalApp(repo: PersonalRepository) {
                     onOpenMessages = { tab = 1 },
                     onOpenBusiness = { tab = 2; businessMode = BusinessMode.PROJECTS },
                     onRequestSms = { requestSms() },
-                    onVerifyProject = { selectedProjectId = it }
+                    onVerifyPayment = { selectedPaymentId = it }
                 )
                 1 -> MessagesScreen(snapshot, hasSmsPermission, onRequestSms = { requestSms() })
                 2 -> BusinessScreen(
@@ -174,13 +181,23 @@ fun PersonalApp(repo: PersonalRepository) {
                     mode = businessMode,
                     onModeChange = { businessMode = it },
                     onAddProject = { showAddProject = true },
+                    onEditProject = { editingProjectId = it },
+                    onDeleteProject = { id ->
+                        pendingDelete = id
+                        confirmDelete = "project"
+                    },
+                    onAddPayment = { showAddPayment = true },
+                    onEditPayment = { editingPaymentId = it },
+                    onDeletePayment = { id ->
+                        pendingDelete = id
+                        confirmDelete = "ගෙවීම"
+                    },
+                    onVerifyPayment = { selectedPaymentId = it },
                     onAddIncome = { showAddIncome = true },
-                    onVerifyProject = { selectedProjectId = it },
                     onDeleteIncome = { id ->
                         repo.deleteOtherIncome(id)
                         Toast.makeText(context, "ආදායම ඉවත් කරන ලදී", Toast.LENGTH_SHORT).show()
-                    },
-                    importedTotals = remember(revision) { repo.importedTotals() }
+                    }
                 )
                 else -> ReportsScreen(snapshot)
             }
@@ -198,7 +215,8 @@ fun PersonalApp(repo: PersonalRepository) {
         )
     }
     if (showAddProject) {
-        AddProjectDialog(
+        ProjectDialog(
+            project = null,
             onDismiss = { showAddProject = false },
             onSave = { date, description, amount ->
                 showAddProject = false
@@ -207,6 +225,65 @@ fun PersonalApp(repo: PersonalRepository) {
                     val result = repo.syncCloud()
                     if (result.isFailure) snackbar.showSnackbar("Project saved locally. Cloud sync pending.")
                     else snackbar.showSnackbar("Project saved and synced to Max app")
+                }
+            }
+        )
+    }
+    val editingProject = snapshot.projects.firstOrNull { it.id == editingProjectId }
+    if (editingProject != null) {
+        ProjectDialog(
+            project = editingProject,
+            onDismiss = { editingProjectId = null },
+            onSave = { date, description, amount ->
+                editingProjectId = null
+                scope.launch {
+                    repo.updateProject(editingProject.id, date, description, amount)
+                    val result = repo.syncCloud()
+                    if (result.isFailure) snackbar.showSnackbar("වෙනස්කම් save විය. Cloud sync පසුව සිදුවේ.")
+                    else snackbar.showSnackbar("වෙනස්කම් save වී Max app එකට යාවත්කාලීන විය")
+                }
+            }
+        )
+    }
+    val pendingDeleteId = pendingDelete
+    if (pendingDeleteId != null) {
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("මේ " + (confirmDelete ?: "") + " ඉවත් කරන්නද?") },
+            text = { Text("ඉවත් කළ පසු Max app එකෙනුත් ඉවත් වේ. මේ දත්ත නැවත ලබාගත නොහැක.", style = MaterialTheme.typography.bodyMedium) },
+            confirmButton = {
+                Button(onClick = {
+                    pendingDelete = null
+                    scope.launch {
+                        if (confirmDelete == "ගෙවීම") repo.deletePayment(pendingDeleteId) else repo.deleteProject(pendingDeleteId)
+                        val result = repo.syncCloud()
+                        if (result.isFailure) snackbar.showSnackbar("Local වශයෙන් ඉවත් විය")
+                        else snackbar.showSnackbar("ඉවත් කරන ලදී")
+                    }
+                }) { Text("ඉවත් කරන්න") }
+            },
+            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("අවලංගු") } }
+        )
+    }
+    val editingPayment = snapshot.payments.firstOrNull { it.id == editingPaymentId }
+    if (showAddPayment || editingPayment != null) {
+        PaymentDialog(
+            payment = editingPayment,
+            onDismiss = { showAddPayment = false; editingPaymentId = null },
+            onSave = { date, amount, note, verified ->
+                showAddPayment = false
+                editingPaymentId = null
+                scope.launch {
+                    if (editingPayment != null) {
+                        repo.updatePayment(editingPayment.id, date, amount, note)
+                        if (verified && !editingPayment.verified) repo.verifyPayment(editingPayment.id, null, allowWithoutSms = true)
+                    } else {
+                        val payment = repo.addPayment(date, amount, note, verified = false)
+                        if (verified) repo.verifyPayment(payment.id, null, allowWithoutSms = true)
+                    }
+                    val result = repo.syncCloud()
+                    if (result.isFailure) snackbar.showSnackbar("ගෙවීම save විය. Cloud sync පසුව සිදුවේ.")
+                    else snackbar.showSnackbar("ගෙවීම save වී Max app එකට යාවත්කාලීන විය")
                 }
             }
         )
@@ -238,26 +315,24 @@ fun PersonalApp(repo: PersonalRepository) {
                     Toast.makeText(context, "SMS $count ක් scan කරන ලදී", Toast.LENGTH_SHORT).show()
                 }
             },
-            importedSummary = remember(revision) { repo.importedTotals() },
             onSync = { syncNow() }
         )
     }
-    val selectedProject = snapshot.projects.firstOrNull { it.id == selectedProjectId }
-    if (selectedProject != null && selectedProject.status == ProjectStatus.CLAIMED) {
-        val matched = remember(selectedProject.id, revision) { repo.matchingMessage(selectedProject) }
+    val selectedPayment = snapshot.payments.firstOrNull { it.id == selectedPaymentId }
+    if (selectedPayment != null) {
+        val matched = remember(selectedPayment.id, revision) { repo.matchingMessage(selectedPayment) }
         VerifyPaymentDialog(
-            project = selectedProject,
+            payment = selectedPayment,
             message = matched,
-            onDismiss = { selectedProjectId = null },
+            onDismiss = { selectedPaymentId = null },
             onConfirm = { smsId ->
-                selectedProjectId = null
+                selectedPaymentId = null
                 scope.launch {
-                    val result = repo.verifyProject(selectedProject.id, smsId, allowWithoutSms = smsId == null)
+                    val result = repo.verifyPayment(selectedPayment.id, smsId, allowWithoutSms = smsId == null)
                     if (result.isSuccess) {
-                        Toast.makeText(context, "ගෙවීම තහවුරු විය — agency app එකට sync විය", Toast.LENGTH_LONG).show()
+                        Toast.makeText(context, "ගෙවීම තහවුරු විය — agency app එකේ ගෙවිය යුතු මුදල යාවත්කාලීන විය", Toast.LENGTH_LONG).show()
                     } else {
-                        Toast.makeText(context, "Local verify විය. Cloud sync පසුව සිදුවේ.", Toast.LENGTH_LONG).show()
-                        repo.syncCloud()
+                        Toast.makeText(context, result.exceptionOrNull()?.message ?: "තහවුරු කිරීම අසාර්ථක විය", Toast.LENGTH_LONG).show()
                     }
                 }
             }

@@ -46,6 +46,10 @@ object DateLabels {
         return String.format(Locale.US, "%02d:%02d", dt.hour, dt.minute)
     }
 
+    fun isoDate(timestamp: Long): String =
+        if (timestamp <= 0L) today()
+        else Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault()).toLocalDate().toString()
+
     fun date(timestamp: Long): String {
         val dt = Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault()).toLocalDate()
         return "${dt.dayOfMonth} ${months[dt.monthValue - 1]}"

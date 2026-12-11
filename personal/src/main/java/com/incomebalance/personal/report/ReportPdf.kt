@@ -8,7 +8,6 @@ import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import com.incomebalance.core.DateLabels
 import com.incomebalance.core.Money
-import com.incomebalance.core.ProjectStatus
 import com.incomebalance.personal.data.PersonalSnapshot
 import java.io.File
 import java.time.Instant
@@ -98,7 +97,9 @@ object ReportPdf {
         val bankIncome = txns.filter { it.type == "INCOME" }.sumOf { it.amount }
         val bankExpense = txns.filter { it.type == "EXPENSE" }.sumOf { it.amount }
         val projects = snapshot.projects.filter { inRange(runCatching { LocalDate.parse(it.date) }.getOrDefault(LocalDate.MIN)) }
-        val projectIncome = projects.filter { it.status == ProjectStatus.VERIFIED }.sumOf { it.amount }
+        val paidInRange = snapshot.payments
+            .filter { it.verified && inRange(runCatching { LocalDate.parse(it.date) }.getOrDefault(LocalDate.MIN)) }
+            .sumOf { it.amount }
         val otherIncome = snapshot.otherIncomes.filter { inRange(runCatching { LocalDate.parse(it.date) }.getOrDefault(LocalDate.MIN)) }.sumOf { it.amount }
 
         // Summary cards
@@ -122,8 +123,11 @@ object ReportPdf {
         card(MARGIN, y, "Bank credits", Money.format(bankIncome), Color.rgb(16, 185, 129))
         card(MARGIN + cardW + 18f, y, "Bank debits", Money.format(bankExpense), Color.rgb(239, 68, 68))
         y += cardH + 12f
-        card(MARGIN, y, "Verified Max projects", Money.format(projectIncome), Color.rgb(245, 158, 11))
+        card(MARGIN, y, "Max projects billed", Money.format(projects.sumOf { it.amount }), Color.rgb(245, 158, 11))
         card(MARGIN + cardW + 18f, y, "Other income", Money.format(otherIncome), Color.rgb(59, 130, 246))
+        y += cardH + 12f
+        card(MARGIN, y, "Max payments received", Money.format(paidInRange), Color.rgb(16, 185, 129))
+        card(MARGIN + cardW + 18f, y, "Still owed", Money.format(snapshot.due), Color.rgb(217, 119, 6))
         y += cardH + 28f
 
         // Monthly breakdown
@@ -182,7 +186,7 @@ object ReportPdf {
             text("Max Advertising projects", 14f, Color.rgb(15, 23, 42), bold = true)
             y += 16f
             line(MARGIN, y, PAGE_W - MARGIN, y); y += 16f
-            tableHeader(canvas, paint, y, "DATE", "DESCRIPTION", "AMOUNT", "STATUS")
+            tableHeader(canvas, paint, y, "DATE", "DESCRIPTION", "AMOUNT", "SOURCE")
             y += 15f
             projects.sortedByDescending { it.date }.forEach { p ->
                 ensure(24f)
@@ -191,8 +195,8 @@ object ReportPdf {
                 canvas.drawText(p.description.take(34), 120f, y, paint)
                 val amt = Money.plain(p.amount)
                 canvas.drawText(amt, 390f - paint.measureText(amt), y, paint)
-                paint.color = when (p.status) { ProjectStatus.VERIFIED -> Color.rgb(5, 150, 105); ProjectStatus.CLAIMED -> Color.rgb(217, 119, 6); else -> Color.rgb(100, 116, 139) }
-                canvas.drawText(p.status.name, 440f, y, paint)
+                paint.color = if (p.imported) Color.rgb(100, 116, 139) else Color.rgb(15, 118, 110)
+                canvas.drawText(if (p.imported) "IMPORT" else "NEW", 440f, y, paint)
                 y += 16f
                 line(MARGIN, y - 4f, PAGE_W - MARGIN, y - 4f)
             }

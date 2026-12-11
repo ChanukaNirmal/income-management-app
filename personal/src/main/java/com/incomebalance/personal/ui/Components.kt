@@ -23,7 +23,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.incomebalance.core.DateLabels
 import com.incomebalance.core.Money
-import com.incomebalance.core.ProjectStatus
 import com.incomebalance.personal.data.BankMessage
 import com.incomebalance.personal.data.Txn
 import android.graphics.Paint
@@ -97,12 +96,7 @@ fun MetricTile(label: String, value: String, color: Color, modifier: Modifier = 
 }
 
 @Composable
-fun StatusBadge(status: ProjectStatus) {
-    val (bg, fg, label) = when (status) {
-        ProjectStatus.DUE -> Triple(Color(0xFFF1F5F9), Color(0xFF475569), "ගෙවීමට ඇත")
-        ProjectStatus.CLAIMED -> Triple(Color(0xFFFEF3C7), Color(0xFFB45309), "තහවුරු කරමින්")
-        ProjectStatus.VERIFIED -> Triple(Color(0xFFD1FAE5), Color(0xFF047857), "ලැබුණා")
-    }
+fun PillBadge(bg: Color, fg: Color, label: String) {
     Surface(color = bg, shape = RoundedCornerShape(7.dp)) {
         Text(label, modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp), color = fg, style = MaterialTheme.typography.labelSmall, maxLines = 1)
     }

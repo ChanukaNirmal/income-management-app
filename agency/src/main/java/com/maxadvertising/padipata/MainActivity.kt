@@ -9,6 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -29,6 +30,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -37,13 +40,15 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.incomebalance.core.DateLabels
 import com.incomebalance.core.Money
+import com.incomebalance.core.Payment
 import com.incomebalance.core.Project
-import com.incomebalance.core.ProjectStatus
+import com.incomebalance.core.SOURCE_OWNER
 import com.maxadvertising.padipata.data.AgencyRepository
 import com.maxadvertising.padipata.data.AgencyState
 import com.maxadvertising.padipata.data.ProjectNotifier
 import com.maxadvertising.padipata.ui.*
 import kotlinx.coroutines.launch
+import java.time.LocalDate
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -65,7 +70,7 @@ fun AgencyApp(repo: AgencyRepository) {
     val state by repo.state.collectAsState()
     val snackbar = remember { SnackbarHostState() }
     var tab by rememberSaveable { mutableIntStateOf(0) }
-    var payProject by remember { mutableStateOf<Project?>(null) }
+    var showPay by remember { mutableStateOf(false) }
     val alerts by repo.alerts.collectAsState()
     var notesEnabled by remember { mutableStateOf(ProjectNotifier.canPost(context)) }
     val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -84,7 +89,6 @@ fun AgencyApp(repo: AgencyRepository) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) scope.launch {
                 repo.refresh()
-                // In-app copies of anything the background worker already announced.
                 val fresh = repo.alerts.value
                 if (fresh.isNotEmpty()) {
                     ProjectNotifier.notifyClaims(context, fresh)
@@ -96,7 +100,7 @@ fun AgencyApp(repo: AgencyRepository) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    val tabs = listOf("සාරාංශය", "Projects", "ගෙවීම්")
+    val tabs = listOf("මුල් පිටුව", "projects", "ගෙවීම්")
     val icons = listOf(Icons.Filled.Home, Icons.Filled.List, Icons.Filled.Star)
 
     Scaffold(
@@ -160,6 +164,7 @@ fun AgencyApp(repo: AgencyRepository) {
                     }
                 }
             }
+
             if (alerts.isNotEmpty()) {
                 Surface(
                     modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp),
@@ -170,8 +175,8 @@ fun AgencyApp(repo: AgencyRepository) {
                     Column(Modifier.padding(14.dp)) {
                         Text("අලුත් project " + alerts.size + "ක් එකතු විය", fontWeight = FontWeight.SemiBold, color = Purple)
                         Spacer(Modifier.height(6.dp))
-                        alerts.take(3).forEach { claim ->
-                            Text("• " + claim.description + " — " + Money.format(claim.amount), style = MaterialTheme.typography.bodyMedium, color = AgencyInk)
+                        alerts.take(3).forEach { alert ->
+                            Text("• " + alert.description + " — " + Money.format(alert.amount), style = MaterialTheme.typography.bodyMedium, color = AgencyInk)
                         }
                         TextButton(
                             onClick = { repo.clearAlerts(); tab = 1 },
@@ -182,48 +187,40 @@ fun AgencyApp(repo: AgencyRepository) {
             }
             Box(Modifier.weight(1f)) {
                 when (tab) {
-                    0 -> OverviewScreen(state, onRefresh = { scope.launch { repo.refresh() } }, onSeeProjects = { tab = 1 })
-                    1 -> ProjectsScreen(state, onMarkPaid = { payProject = it })
-                    else -> PaymentsScreen(state)
+                    0 -> OverviewScreen(
+                        state = state,
+                        onRefresh = { scope.launch { repo.refresh() } },
+                        onSeeProjects = { tab = 1 }
+                    )
+                    1 -> ProjectsScreen(state)
+                    else -> PaymentsScreen(state, onRecordPayment = { showPay = true })
                 }
             }
         }
     }
 
-    val p = payProject
-    if (p != null) {
-        AlertDialog(
-            onDismissRequest = { payProject = null },
-            title = { Text("ගෙවීම කළාද?", fontWeight = FontWeight.Bold) },
-            text = {
-                Column {
-                    Text(p.description, style = MaterialTheme.typography.titleMedium, color = AgencyInk)
-                    Spacer(Modifier.height(4.dp))
-                    Text(Money.format(p.amount), style = MaterialTheme.typography.headlineSmall, color = Purple)
-                    Spacer(Modifier.height(10.dp))
-                    Text("ඔබ ගෙවීම කළ බව සලකුණු කළ පසු, partner ගේ බැංකු SMS එකෙන් තහවුරු වන තෙක් ගෙවීම \"තහවුරු කරමින්\" ලෙස පෙනේ.", style = MaterialTheme.typography.bodyMedium, color = AgencyMuted)
-                }
-            },
-            confirmButton = { Button(onClick = {
-                val target = p
-                payProject = null
+    if (showPay) {
+        PayDialog(
+            due = state.cloud.due,
+            onDismiss = { showPay = false },
+            onConfirm = { amount, note ->
+                showPay = false
                 scope.launch {
-                    val result = repo.markPaid(target.id)
-                    if (result.isSuccess) snackbar.showSnackbar("ගෙවීම ලෙස සලකුණු කළා. Partner verify කිරීම බලාපොරොත්තුවෙන්.")
+                    val result = repo.recordPayment(amount, note)
+                    if (result.isSuccess) snackbar.showSnackbar("ගෙවීම සටහන් විය. Partner තහවුරු කළ පසු ගෙවිය යුතු මුදල යාවත්කාලීන වේ.")
                     else snackbar.showSnackbar(result.exceptionOrNull()?.message ?: "Failed")
                 }
-            }) { Text("ඔව්, ගෙව්වා") } },
-            dismissButton = { TextButton(onClick = { payProject = null }) { Text("අවලංගු") } }
+            }
         )
     }
 }
 
 @Composable
 private fun OverviewScreen(state: AgencyState, onRefresh: () -> Unit, onSeeProjects: () -> Unit) {
-    val projects = state.cloud.projects
-    val due = projects.filter { it.status == ProjectStatus.DUE }.sumOf { it.amount }
-    val claimed = projects.filter { it.status == ProjectStatus.CLAIMED }.sumOf { it.amount }
-    val paid = projects.filter { it.status == ProjectStatus.VERIFIED }.sumOf { it.amount }
+    val cloud = state.cloud
+    val month = LocalDate.now().toString().take(7)
+    val monthProjects = cloud.liveProjects.filter { it.date.take(7) == month }.sortedByDescending { it.date }
+    val awaiting = cloud.livePayments.filterNot { it.verified }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
@@ -233,7 +230,7 @@ private fun OverviewScreen(state: AgencyState, onRefresh: () -> Unit, onSeeProje
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("ආයුබෝවන් 👋", style = MaterialTheme.typography.bodyMedium, color = AgencyMuted)
-                    Text("Max Advertising ගෙවීම්", style = MaterialTheme.typography.titleLarge, color = AgencyInk)
+                    Text("Max Advertising ගිණුම", style = MaterialTheme.typography.titleLarge, color = AgencyInk)
                 }
                 Surface(color = PurpleSoft, shape = RoundedCornerShape(10.dp)) {
                     Text("OWNER", modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp), style = MaterialTheme.typography.labelSmall, color = Purple)
@@ -241,24 +238,30 @@ private fun OverviewScreen(state: AgencyState, onRefresh: () -> Unit, onSeeProje
             }
         }
         item {
-            Box(
-                Modifier.fillMaxWidth().clip(RoundedCornerShape(26.dp))
-                    .background(Brush.linearGradient(listOf(PurpleDark, Purple, Color(0xFF7C3AED))))
-                    .padding(22.dp)
-            ) {
-                Column {
-                    Text("ගෙවිය යුතු මුළු මුදල", color = Color.White.copy(alpha = 0.72f), style = MaterialTheme.typography.bodyMedium)
-                    Spacer(Modifier.height(8.dp))
-                    Text(Money.format(due), color = Color.White, style = MaterialTheme.typography.displaySmall)
-                    Spacer(Modifier.height(16.dp))
-                    Row {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                MoneyCard(
+                    label = "ගෙවා ඇති මුදල",
+                    value = Money.format(cloud.paid),
+                    caption = "partner තහවුරු කළ ගෙවීම්",
+                    colors = listOf(PurpleDark, Purple),
+                    modifier = Modifier.weight(1f)
+                )
+                MoneyCard(
+                    label = "ගෙවිය යුතු මුදල",
+                    value = Money.format(cloud.due),
+                    caption = "තවත් ගෙවිය යුතුයි",
+                    colors = listOf(Color(0xFFB45309), Color(0xFFF59E0B)),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+        if (awaiting.isNotEmpty()) {
+            item {
+                Surface(color = Color(0xFFFEF3C7), shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, Color(0xFFFDE68A))) {
+                    Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("තහවුරු කරමින්", color = Color.White.copy(alpha = 0.65f), style = MaterialTheme.typography.labelSmall)
-                            Text(Money.format(claimed), color = Color(0xFFFDE68A), style = MaterialTheme.typography.titleMedium)
-                        }
-                        Column(Modifier.weight(1f)) {
-                            Text("ගෙවා අවසන්", color = Color.White.copy(alpha = 0.65f), style = MaterialTheme.typography.labelSmall)
-                            Text(Money.format(paid), color = Color(0xFFA7F3D0), style = MaterialTheme.typography.titleMedium)
+                            Text("තහවුරු කිරීම බලාපොරොත්තුවෙන් " + Money.format(cloud.awaiting), fontWeight = FontWeight.SemiBold, color = Color(0xFF92400E))
+                            Text("Partner බැංකු SMS එකෙන් තහවුරු කළ පසු ගෙවිය යුතු මුදලෙන් අඩු වේ.", style = MaterialTheme.typography.labelSmall, color = Color(0xFF92400E))
                         }
                     }
                 }
@@ -273,65 +276,73 @@ private fun OverviewScreen(state: AgencyState, onRefresh: () -> Unit, onSeeProje
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SmallMetric("Projects", projects.size.toString(), Purple, Modifier.weight(1f))
-                SmallMetric("ගෙවීමට", projects.count { it.status == ProjectStatus.DUE }.toString(), Gold, Modifier.weight(1f))
-                SmallMetric("ලැබුණා", projects.count { it.status == ProjectStatus.VERIFIED }.toString(), AgencyGreen, Modifier.weight(1f))
+                SmallMetric("මේ මාසයේ projects", monthProjects.size.toString(), Purple, Modifier.weight(1f))
+                SmallMetric("සියලු projects", cloud.liveProjects.size.toString(), AgencyInk, Modifier.weight(1f))
+                SmallMetric("මුළු ඇණවුම්", Money.format(cloud.billed), Gold, Modifier.weight(1f))
             }
         }
+
         item {
             Surface(color = Color(0xFFF5F3FF), shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, Color(0xFFDDD6FE))) {
                 Row(Modifier.padding(14.dp), verticalAlignment = Alignment.Top) {
-                    Box(Modifier.size(30.dp).clip(CircleShape).background(PurpleSoft), contentAlignment = Alignment.Center) { Text("i", color = Purple, fontWeight = FontWeight.Bold) }
+                    Box(Modifier.size(30.dp).clip(CircleShape).background(PurpleSoft), contentAlignment = Alignment.Center) {
+                        Text("i", color = Purple, fontWeight = FontWeight.Bold)
+                    }
                     Spacer(Modifier.width(10.dp))
                     Column {
-                        Text("ගෙවීම් තහවුරු වන ආකාරය", style = MaterialTheme.typography.titleMedium, color = PurpleDark)
-                        Text("Partner ඔබේ ගෙවීම බැංකු SMS එකෙන් තහවුරු කළ පසු මෙහි \"ලැබුණා\" ලෙස යාවත්කාලීන වේ. ඔබට partner ගේ පෞද්ගලික මූල්‍ය තොරතුරු නොපෙනේ.", style = MaterialTheme.typography.bodyMedium, color = AgencyMuted)
+                        Text("ගණනය වන ආකාරය", style = MaterialTheme.typography.titleMedium, color = PurpleDark)
+                        Text("Partner එක් එක් project එකට වෙන වෙනම ගෙවීමක් නොලබයි. ඔබ මාසෙකට වරක් දෙන ගෙවීම් මෙහි සටහන් කරන්න; partner එය තහවුරු කළ විට ගෙවා ඇති මුදල වැඩි වී ගෙවිය යුතු මුදල අඩු වේ.", style = MaterialTheme.typography.bodyMedium, color = AgencyMuted)
                     }
                 }
             }
         }
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("නවතම ක්‍රියාකාරකම්", style = MaterialTheme.typography.titleMedium, color = AgencyInk, modifier = Modifier.weight(1f))
-                TextButton(onClick = onSeeProjects) { Text("Projects") }
+                Column(Modifier.weight(1f)) {
+                    Text("මේ මාසයේ projects", style = MaterialTheme.typography.titleMedium, color = AgencyInk)
+                    Text(DateLabels.monthLabel(month) + " • " + Money.format(monthProjects.sumOf { it.amount }), style = MaterialTheme.typography.labelSmall, color = AgencyMuted)
+                }
+                TextButton(onClick = onSeeProjects) { Text("සියල්ල") }
             }
         }
-        if (projects.isEmpty()) {
+        if (monthProjects.isEmpty()) {
             item {
                 Surface(color = Color.White, shape = RoundedCornerShape(18.dp), border = BorderStroke(1.dp, AgencyBorder), modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("තවම projects නැත", style = MaterialTheme.typography.titleMedium, color = AgencyInk)
+                    Column(Modifier.padding(26.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("මේ මාසයේ තවම projects නැත", style = MaterialTheme.typography.titleMedium, color = AgencyInk)
                         Spacer(Modifier.height(4.dp))
-                        Text("Partner app එකෙන් project එකක් එකතු කළ පසු මෙහි පෙනේ.", style = MaterialTheme.typography.bodyMedium, color = AgencyMuted)
+                        Text("Partner app එකෙන් project එකක් එකතු කළ පසු මෙහි පෙනේ.", style = MaterialTheme.typography.bodyMedium, color = AgencyMuted, textAlign = TextAlign.Center)
                         Spacer(Modifier.height(8.dp))
                         OutlinedButton(onClick = onRefresh) { Text("නැවත refresh") }
                     }
                 }
             }
         } else {
-            item {
-                Surface(color = Color.White, shape = RoundedCornerShape(18.dp), border = BorderStroke(1.dp, AgencyBorder)) {
-                    Column(Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
-                        projects.sortedByDescending { it.updatedAt }.take(5).forEachIndexed { i, project ->
-                            ActivityRow(project)
-                            if (i < minOf(4, projects.size - 1)) HorizontalDivider(color = AgencyBorder)
-                        }
-                    }
-                }
-            }
-        }
-        item {
-            Text(
-                "ඔබට පෙනෙන්නේ Max Advertising sub-orders සහ ගෙවීම් තත්ත්වය පමණි. Partner ගේ පෞද්ගලික බැංකු හෝ ආදායම් දත්ත මේ app එකට නොලැබේ.",
-                style = MaterialTheme.typography.labelSmall, color = Color(0xFF9CA3AF), modifier = Modifier.padding(vertical = 8.dp)
-            )
+            items(monthProjects, key = { "m_" + it.id }) { project -> MonthProjectRow(project) }
         }
     }
 }
 
 @Composable
-private fun ProjectsScreen(state: AgencyState, onMarkPaid: (Project) -> Unit) {
-    val projects = state.cloud.projects
+private fun MonthProjectRow(project: Project) {
+    Surface(color = Color.White, shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, AgencyBorder)) {
+        Row(Modifier.padding(13.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(34.dp).clip(CircleShape).background(PurpleSoft), contentAlignment = Alignment.Center) {
+                Text("₨", color = Purple, fontWeight = FontWeight.Bold)
+            }
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(project.description, style = MaterialTheme.typography.bodyLarge, color = AgencyInk, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(DateLabels.shortDate(project.date), style = MaterialTheme.typography.labelSmall, color = AgencyMuted)
+            }
+            Text(Money.format(project.amount), style = MaterialTheme.typography.labelLarge, color = AgencyInk)
+        }
+    }
+}
+
+@Composable
+private fun ProjectsScreen(state: AgencyState) {
+    val projects = state.cloud.liveProjects
     val months = projects.map { it.date.take(7) }.distinct().sortedDescending()
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -339,8 +350,8 @@ private fun ProjectsScreen(state: AgencyState, onMarkPaid: (Project) -> Unit) {
         verticalArrangement = Arrangement.spacedBy(9.dp)
     ) {
         item {
-            Text("Max projects", style = MaterialTheme.typography.titleLarge, color = AgencyInk)
-            Text("Date, description, price සහ ගෙවීම් තත්ත්වය", style = MaterialTheme.typography.labelSmall, color = AgencyMuted)
+            Text("සියලු Max projects", style = MaterialTheme.typography.titleLarge, color = AgencyInk)
+            Text("මාස අනුව • මුළු ඇණවුම් " + Money.format(state.cloud.billed), style = MaterialTheme.typography.labelSmall, color = AgencyMuted)
         }
         if (projects.isEmpty()) {
             item {
@@ -355,59 +366,21 @@ private fun ProjectsScreen(state: AgencyState, onMarkPaid: (Project) -> Unit) {
             months.forEach { mk ->
                 val list = projects.filter { it.date.take(7) == mk }.sortedByDescending { it.date }
                 item(key = "m_$mk") {
-                    Row(Modifier.fillMaxWidth().padding(top = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(DateLabels.monthLabel(mk), style = MaterialTheme.typography.titleMedium, color = AgencyInk, modifier = Modifier.weight(1f))
                         Text(Money.format(list.sumOf { it.amount }), style = MaterialTheme.typography.labelLarge, color = AgencyMuted)
                     }
                 }
-                items(list, key = { it.id }) { project -> AgencyProjectCard(project, onMarkPaid) }
+                items(list, key = { it.id }) { project -> MonthProjectRow(project) }
             }
         }
     }
 }
 
 @Composable
-private fun AgencyProjectCard(project: Project, onMarkPaid: (Project) -> Unit) {
-    Surface(color = Color.White, shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, AgencyBorder)) {
-        Column(Modifier.padding(13.dp)) {
-            Row(verticalAlignment = Alignment.Top) {
-                Column(Modifier.weight(1f)) {
-                    Text(project.description, style = MaterialTheme.typography.titleMedium, color = AgencyInk, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Spacer(Modifier.height(3.dp))
-                    Text(DateLabels.shortDate(project.date), style = MaterialTheme.typography.labelSmall, color = AgencyMuted)
-                }
-                Spacer(Modifier.width(8.dp))
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(Money.format(project.amount), style = MaterialTheme.typography.titleMedium, color = AgencyInk)
-                    Spacer(Modifier.height(4.dp))
-                    AgencyStatus(project.status)
-                }
-            }
-            when (project.status) {
-                ProjectStatus.DUE -> {
-                    Spacer(Modifier.height(10.dp))
-                    Button(onClick = { onMarkPaid(project) }, modifier = Modifier.fillMaxWidth().height(42.dp), colors = ButtonDefaults.buttonColors(containerColor = Purple)) {
-                        Text("ගෙව්වා — ගෙවීම සලකුණු කරන්න")
-                    }
-                }
-                ProjectStatus.CLAIMED -> {
-                    Spacer(Modifier.height(7.dp))
-                    Text("Partner බැංකු SMS එකෙන් තහවුරු කිරීම බලාපොරොත්තුවෙන්…", style = MaterialTheme.typography.labelSmall, color = Color(0xFFB45309))
-                }
-                ProjectStatus.VERIFIED -> {
-                    Spacer(Modifier.height(7.dp))
-                    Text("ගෙවීම තහවුරු විය • " + DateLabels.date(project.verifiedAt), style = MaterialTheme.typography.labelSmall, color = AgencyGreen)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PaymentsScreen(state: AgencyState) {
-    val payments = state.cloud.projects.filter { it.status != ProjectStatus.DUE }.sortedByDescending { it.updatedAt }
-    val claimed = payments.filter { it.status == ProjectStatus.CLAIMED }.sumOf { it.amount }
-    val verified = payments.filter { it.status == ProjectStatus.VERIFIED }.sumOf { it.amount }
+private fun PaymentsScreen(state: AgencyState, onRecordPayment: () -> Unit) {
+    val cloud = state.cloud
+    val payments = cloud.livePayments.sortedByDescending { it.date }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
@@ -415,11 +388,15 @@ private fun PaymentsScreen(state: AgencyState) {
     ) {
         item {
             Text("ගෙවීම්", style = MaterialTheme.typography.titleLarge, color = AgencyInk)
-            Text("ඔබ ගෙවූ සහ තහවුරු වූ මුදල්", style = MaterialTheme.typography.labelSmall, color = AgencyMuted)
+            Text("ඔබ දුන් ගෙවීම් සහ ඒවා තහවුරු වූ තත්ත්වය", style = MaterialTheme.typography.labelSmall, color = AgencyMuted)
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                SmallMetric("තහවුරු කරමින්", Money.format(claimed), Gold, Modifier.weight(1f))
-                SmallMetric("ගෙවා අවසන්", Money.format(verified), AgencyGreen, Modifier.weight(1f))
+                SmallMetric("ගෙවා ඇති මුදල", Money.format(cloud.paid), AgencyGreen, Modifier.weight(1f))
+                SmallMetric("ගෙවිය යුතු මුදල", Money.format(cloud.due), Gold, Modifier.weight(1f))
+            }
+            Spacer(Modifier.height(10.dp))
+            Button(onClick = onRecordPayment, modifier = Modifier.fillMaxWidth().height(46.dp), colors = ButtonDefaults.buttonColors(containerColor = Purple)) {
+                Text(if (cloud.due > 0.0) "ගෙවීමක් සටහන් කරන්න (" + Money.format(cloud.due) + ")" else "ගෙවීමක් සටහන් කරන්න")
             }
         }
         if (payments.isEmpty()) {
@@ -427,32 +404,62 @@ private fun PaymentsScreen(state: AgencyState) {
                 Surface(color = Color.White, shape = RoundedCornerShape(18.dp), border = BorderStroke(1.dp, AgencyBorder), modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(30.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text("තවම ගෙවීම් නැත", style = MaterialTheme.typography.titleMedium, color = AgencyInk)
-                        Text("Project එකක් සඳහා \"ගෙව්වා\" ඔබන විට එය මෙහි සටහන් වේ.", style = MaterialTheme.typography.bodyMedium, color = AgencyMuted)
+                        Text("ඔබ ගෙවීමක් සටහන් කළ විට එය මෙහි දිස්වේ. Partner තහවුරු කළ පසු ගෙවිය යුතු මුදලෙන් අඩු වේ.", style = MaterialTheme.typography.bodyMedium, color = AgencyMuted, textAlign = TextAlign.Center)
                     }
                 }
             }
         } else {
-            items(payments, key = { it.id }) { p ->
-                Surface(color = Color.White, shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, AgencyBorder)) {
-                    Row(Modifier.padding(13.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(p.description, style = MaterialTheme.typography.titleMedium, color = AgencyInk, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                "Claim: " + DateLabels.date(p.claimedAt) + if (p.status == ProjectStatus.VERIFIED) " • Verified: " + DateLabels.date(p.verifiedAt) else "",
-                                style = MaterialTheme.typography.labelSmall, color = AgencyMuted
-                            )
-                        }
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text(Money.format(p.amount), style = MaterialTheme.typography.titleMedium, color = AgencyInk)
-                            Spacer(Modifier.height(4.dp))
-                            AgencyStatus(p.status)
-                        }
-                    }
-                }
-            }
+            items(payments, key = { it.id }) { payment -> PaymentRow(payment) }
         }
         item {
             Text("මේ app එකේ partner ගේ පෞද්ගලික බැංකු දත්ත නොමැත.", style = MaterialTheme.typography.labelSmall, color = Color(0xFF9CA3AF), modifier = Modifier.padding(vertical = 8.dp))
+        }
+    }
+}
+
+@Composable
+private fun PaymentRow(payment: Payment) {
+    Surface(color = Color.White, shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, AgencyBorder)) {
+        Row(Modifier.padding(13.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(payment.note.ifBlank { "Max Advertising ගෙවීම" }, style = MaterialTheme.typography.titleMedium, color = AgencyInk, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    DateLabels.shortDate(payment.date) + if (payment.createdBy == SOURCE_OWNER) " • ඔබ සටහන් කළා" else " • partner සටහන් කළා",
+                    style = MaterialTheme.typography.labelSmall, color = AgencyMuted
+                )
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(Money.format(payment.amount), style = MaterialTheme.typography.titleMedium, color = AgencyInk)
+                Spacer(Modifier.height(4.dp))
+                StatusPill(payment.verified)
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusPill(verified: Boolean) {
+    val bg = if (verified) Color(0xFFD1FAE5) else Color(0xFFEDE9FE)
+    val fg = if (verified) AgencyGreen else Purple
+    val label = if (verified) "ලැබුණා" else "තහවුරු කරන්න"
+    Surface(color = bg, shape = RoundedCornerShape(7.dp)) {
+        Text(label, modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp), color = fg, style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+@Composable
+private fun MoneyCard(label: String, value: String, caption: String, colors: List<Color>, modifier: Modifier = Modifier) {
+    Box(
+        modifier.clip(RoundedCornerShape(22.dp))
+            .background(Brush.linearGradient(colors))
+            .padding(16.dp)
+    ) {
+        Column {
+            Text(label, color = Color.White.copy(alpha = 0.78f), style = MaterialTheme.typography.labelLarge)
+            Spacer(Modifier.height(6.dp))
+            Text(value, color = Color.White, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            Text(caption, color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelSmall)
         }
     }
 }
@@ -469,32 +476,42 @@ private fun SmallMetric(label: String, value: String, color: Color, modifier: Mo
 }
 
 @Composable
-private fun AgencyStatus(status: ProjectStatus) {
-    val (bg, fg, label) = when (status) {
-        ProjectStatus.DUE -> Triple(Color(0xFFFEF3C7), Color(0xFF92400E), "ගෙවීමට ඇත")
-        ProjectStatus.CLAIMED -> Triple(Color(0xFFEDE9FE), Purple, "තහවුරු කරමින්")
-        ProjectStatus.VERIFIED -> Triple(Color(0xFFD1FAE5), AgencyGreen, "ලැබුණා")
-    }
-    Surface(color = bg, shape = RoundedCornerShape(7.dp)) {
-        Text(label, modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp), color = fg, style = MaterialTheme.typography.labelSmall)
-    }
-}
-
-@Composable
-private fun ActivityRow(project: Project) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(36.dp).clip(CircleShape).background(PurpleSoft), contentAlignment = Alignment.Center) {
-            Text(if (project.status == ProjectStatus.VERIFIED) "✓" else "₨", color = Purple, fontWeight = FontWeight.Bold)
-        }
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            Text(project.description, style = MaterialTheme.typography.bodyLarge, color = AgencyInk, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(DateLabels.shortDate(project.date) + " • " + (when (project.status) {
-                ProjectStatus.DUE -> "ගෙවීමට ඇත"
-                ProjectStatus.CLAIMED -> "තහවුරු කරමින්"
-                ProjectStatus.VERIFIED -> "ගෙවා අවසන්"
-            }), style = MaterialTheme.typography.labelSmall, color = AgencyMuted)
-        }
-        Text(Money.format(project.amount), style = MaterialTheme.typography.labelLarge, color = AgencyInk)
-    }
+private fun PayDialog(due: Double, onDismiss: () -> Unit, onConfirm: (Double, String) -> Unit) {
+    var amount by rememberSaveable { mutableStateOf(if (due > 0.0) Money.plain(due) else "") }
+    var note by rememberSaveable { mutableStateOf("") }
+    var error by rememberSaveable { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("ගෙවීමක් සටහන් කරන්න", fontWeight = FontWeight.Bold) },
+        text = {
+            Column {
+                Text("ගෙවිය යුතු මුදල " + Money.format(due), style = MaterialTheme.typography.bodyMedium, color = AgencyMuted)
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = amount,
+                    onValueChange = { amount = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' } },
+                    label = { Text("මුදල (Rs.)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("සටහන (optional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(8.dp))
+                Text("Partner බැංකු SMS එකෙන් තහවුරු කළ පසු ගෙවා ඇති මුදල සහ ගෙවිය යුතු මුදල යාවත්කාලීන වේ.", style = MaterialTheme.typography.labelSmall, color = AgencyMuted)
+                if (error != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(error!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                val value = amount.replace(",", "").toDoubleOrNull()
+                if (value == null || value <= 0.0) error = "වලංගු මුදලක් ඇතුළත් කරන්න"
+                else onConfirm(value, note.trim())
+            }, colors = ButtonDefaults.buttonColors(containerColor = Purple)) { Text("සටහන් කරන්න") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("අවලංගු") } }
+    )
 }

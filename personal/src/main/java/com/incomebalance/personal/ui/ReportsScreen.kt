@@ -23,7 +23,6 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.incomebalance.core.DateLabels
 import com.incomebalance.core.Money
-import com.incomebalance.core.ProjectStatus
 import com.incomebalance.personal.data.PersonalSnapshot
 import com.incomebalance.personal.report.ReportPdf
 import kotlinx.coroutines.Dispatchers
@@ -61,7 +60,7 @@ fun ReportsScreen(snapshot: PersonalSnapshot) {
     val bankIncome = txns.filter { it.type == "INCOME" }.sumOf { it.amount }
     val bankExpense = txns.filter { it.type == "EXPENSE" }.sumOf { it.amount }
     val projects = snapshot.projects.filter { inRange(runCatching { LocalDate.parse(it.date) }.getOrDefault(LocalDate.MIN)) }
-    val projectIncome = projects.filter { it.status == ProjectStatus.VERIFIED }.sumOf { it.amount }
+    val paidInRange = snapshot.payments.filter { it.verified && inRange(runCatching { LocalDate.parse(it.date) }.getOrDefault(LocalDate.MIN)) }.sumOf { it.amount }
     val otherIncome = snapshot.otherIncomes.filter { inRange(runCatching { LocalDate.parse(it.date) }.getOrDefault(LocalDate.MIN)) }.sumOf { it.amount }
     val cats = txns.filter { it.type == "EXPENSE" }.groupBy { it.category.ifBlank { "වෙනත්" } }.mapValues { e -> e.value.sumOf { it.amount } }.toList().sortedByDescending { it.second }.take(6)
     val maxCat = cats.maxOfOrNull { it.second } ?: 1.0
@@ -119,7 +118,7 @@ fun ReportsScreen(snapshot: PersonalSnapshot) {
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MetricTile("Max ආදායම", Money.format(projectIncome), Amber, Modifier.weight(1f))
+                MetricTile("Max ලැබුණා", Money.format(paidInRange), Amber, Modifier.weight(1f))
                 MetricTile("වෙනත් ආදායම", Money.format(otherIncome), Color(0xFF2563EB), Modifier.weight(1f))
             }
         }
