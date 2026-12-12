@@ -32,36 +32,26 @@ class PersonalRepository private constructor(context: Context) {
     private val _sync = MutableStateFlow(SyncStatus())
     val sync: StateFlow<SyncStatus> = _sync.asStateFlow()
 
+    /** My ledger plus the Max Advertising books. Every total is derived, never stored. */
     fun snapshot(): PersonalSnapshot {
-        val initial = db.getSetting("initial_balance", "0").toDoubleOrNull() ?: 0.0
-        val txns = db.getTransactions()
-        val income = txns.filter { it.type == "INCOME" }.sumOf { it.amount }
-        val expense = txns.filter { it.type == "EXPENSE" }.sumOf { it.amount }
-        val projects = db.getProjects().filterNot { it.deleted }
-        val payments = db.getPayments().filterNot { it.deleted }
-        val billed = projects.sumOf { it.amount }
-        val paid = payments.filter { it.verified }.sumOf { it.amount }
+        val initial = openingBalance()
         return PersonalSnapshot(
             initialBalance = initial,
             setupComplete = db.getSetting("setup_complete", "0") == "1",
-            transactions = txns,
+            ledger = db.getLedger(),
             messages = db.getBankMessages(),
-            projects = projects,
-            payments = payments,
-            otherIncomes = db.getOtherIncomes(),
-            bankBalance = initial + income - expense,
-            billed = billed,
-            paid = paid,
-            due = billed - paid,
+            projects = db.getProjects().filterNot { it.deleted },
+            payments = db.getPayments().filterNot { it.deleted },
             lastSyncAt = db.getSetting("last_sync", "0").toLongOrNull() ?: 0L
         )
     }
 
+    fun openingBalance(): Double = db.getSetting("initial_balance", "0").toDoubleOrNull() ?: 0.0
+
     fun completeSetup(balance: Double) {
-        val now = System.currentTimeMillis()
         db.setSetting("initial_balance", balance.toString())
         db.setSetting("setup_complete", "1")
-        db.setSetting("setup_at", now.toString())
+        db.setSetting("setup_at", System.currentTimeMillis().toString())
         bump()
     }
 
@@ -70,46 +60,72 @@ class PersonalRepository private constructor(context: Context) {
         bump()
     }
 
-    fun addManualTransaction(type: String, amount: Double, description: String, category: String) {
+    // ================================================================ my entries
+
+    /**
+     * Adds one of my incomes or expenses. A new entry waits for confirmation unless I confirm it
+     * right away, which is what moves the bank balance.
+     */
+    fun addEntry(
+        type: String,
+        date: String,
+        title: String,
+        category: String,
+        note: String,
+        amount: Double,
+        confirmed: Boolean
+    ): LedgerItem {
         val now = System.currentTimeMillis()
-        db.insertTransaction(
-            Txn(
-                id = UUID.randomUUID().toString(),
-                type = type,
-                amount = amount,
-                description = description.ifBlank { if (type == "INCOME") "Manual income" else "Manual payment" },
-                category = category.ifBlank { "Manual" },
-                source = "MANUAL",
-                smsId = null,
-                bank = null,
-                occurredAt = now,
-                createdAt = now,
-                linkedPaymentId = null
+        val item = LedgerItem(
+            id = UUID.randomUUID().toString(),
+            type = type,
+            group = GROUP_OTHER,
+            date = date,
+            title = title.ifBlank { if (type == "INCOME") "ආදායම" else "වියදම" },
+            category = category.ifBlank { if (type == "INCOME") "ආදායම" else "වියදම" },
+            note = note,
+            amount = amount,
+            confirmed = confirmed,
+            bank = null,
+            confirmedAt = if (confirmed) now else 0L,
+            createdAt = now,
+            updatedAt = now
+        )
+        db.upsertLedgerItem(item)
+        bump()
+        return item
+    }
+
+    fun updateEntry(id: String, date: String, title: String, category: String, note: String, amount: Double) {
+        val old = db.getLedgerItem(id) ?: return
+        db.upsertLedgerItem(
+            old.copy(
+                date = date, title = title, category = category, note = note, amount = amount,
+                updatedAt = System.currentTimeMillis()
             )
         )
         bump()
     }
 
-    fun addOtherIncome(date: String, source: String, description: String, amount: Double) {
-        val now = System.currentTimeMillis()
-        db.insertOtherIncome(
-            OtherIncome(
-                id = UUID.randomUUID().toString(),
-                date = date,
-                source = source.ifBlank { "Other income" },
-                description = description.ifBlank { source.ifBlank { "Other income" } },
-                amount = amount,
-                createdAt = now,
-                updatedAt = now
-            )
-        )
+    fun deleteEntry(id: String) {
+        db.deleteLedgerItem(id)
         bump()
     }
 
-    fun deleteOtherIncome(id: String) {
-        db.deleteOtherIncome(id)
+    /** Ela kiyala confirm karanawa: income bank ekata ekathu wenawa, expense bank eken adu wenawa. */
+    fun confirmEntry(id: String) {
+        val old = db.getLedgerItem(id) ?: return
+        if (old.confirmed) return
+        val now = System.currentTimeMillis()
+        db.upsertLedgerItem(old.copy(confirmed = true, confirmedAt = now, updatedAt = now))
         bump()
     }
+
+    fun confirmAll(ids: List<String>) {
+        ids.forEach { confirmEntry(it) }
+    }
+
+    // ================================================================ Max Advertising
 
     fun addProject(date: String, description: String, amount: Double): Project {
         val now = System.currentTimeMillis()
@@ -139,16 +155,17 @@ class PersonalRepository private constructor(context: Context) {
         bump()
     }
 
-    fun addPayment(date: String, amount: Double, note: String, verified: Boolean, createdBy: String = SOURCE_ME): Payment {
+    /** A payment the owner says he made. It only reaches the bank once I confirm it. */
+    fun addPayment(date: String, amount: Double, note: String, createdBy: String = SOURCE_ME): Payment {
         val now = System.currentTimeMillis()
         val payment = Payment(
             id = UUID.randomUUID().toString(),
             date = date,
             amount = amount,
             note = note,
-            verified = verified,
+            verified = false,
             createdBy = createdBy,
-            verifiedAt = if (verified) now else 0L,
+            verifiedAt = 0L,
             updatedAt = now,
             createdAt = now
         )
@@ -157,15 +174,32 @@ class PersonalRepository private constructor(context: Context) {
         return payment
     }
 
+    /**
+     * Editing a verified payment also updates the income entry it created, otherwise the bank
+     * balance would keep reflecting the old amount.
+     */
     fun updatePayment(id: String, date: String, amount: Double, note: String) {
         val old = db.getPayment(id) ?: return
-        db.upsertPayment(old.copy(date = date, amount = amount, note = note, updatedAt = System.currentTimeMillis()))
+        val now = System.currentTimeMillis()
+        db.upsertPayment(old.copy(date = date, amount = amount, note = note, updatedAt = now))
+        db.getLedgerItemForPayment(id)?.let { linked ->
+            db.upsertLedgerItem(
+                linked.copy(
+                    date = date,
+                    amount = amount,
+                    title = note.ifBlank { linked.title },
+                    updatedAt = now
+                )
+            )
+        }
         bump()
     }
 
+    /** Deleting a Max payment also withdraws the income it had added to the bank. */
     fun deletePayment(id: String) {
         val old = db.getPayment(id) ?: return
         db.upsertPayment(old.copy(deleted = true, updatedAt = System.currentTimeMillis()))
+        db.pruneMaxLedger()
         bump()
     }
 
@@ -207,6 +241,7 @@ class PersonalRepository private constructor(context: Context) {
                 val local = db.getPayment(rp.id)
                 if (local == null || rp.updatedAt >= local.updatedAt) db.upsertPayment(rp)
             }
+            db.pruneMaxLedger()
             val now = System.currentTimeMillis()
             db.setSetting("last_sync", now.toString())
             _sync.value = SyncStatus(syncing = false, error = null, lastSyncAt = now)
@@ -219,6 +254,12 @@ class PersonalRepository private constructor(context: Context) {
         }
     }
 
+    // ================================================================ bank SMS
+
+    /**
+     * Stores bank SMS so the phone has a record, but nothing moves the bank balance on its own:
+     * a bank credit or debit becomes a proposal that I confirm.
+     */
     fun processSms(sender: String, body: String, receivedAt: Long, stableId: String): Boolean {
         val parsed = SmsParser.parse(sender, body)
         // Never persist ordinary personal SMS. Keep known bank senders and messages that look
@@ -237,32 +278,42 @@ class PersonalRepository private constructor(context: Context) {
             matchedPaymentId = null
         )
         if (!db.insertBankMessage(msg)) return false
-        if (db.getSetting("setup_complete", "0") != "1" || !parsed.isBank || parsed.type == null || parsed.amount == null) {
+        if (db.getSetting("setup_complete", "0") != "1") {
             bump()
             return true
         }
-        val now = System.currentTimeMillis()
-        val parsedType = parsed.type ?: return true
-        val parsedAmount = parsed.amount ?: return true
-        val isIncome = parsedType == TransactionType.INCOME
-        db.insertTransaction(
-            Txn(
-                id = UUID.randomUUID().toString(),
-                type = parsedType.name,
-                amount = parsedAmount,
-                description = if (isIncome) "${parsed.bank} • Bank credit" else "${parsed.bank} • Bank debit",
-                category = "Bank SMS",
-                source = "SMS",
-                smsId = stableId,
-                bank = parsed.bank,
-                occurredAt = receivedAt,
-                createdAt = now,
-                linkedPaymentId = null
+        val parsedType = parsed.type
+        val parsedAmount = parsed.amount
+        if (parsed.isBank && parsedType != null && parsedAmount != null && db.getLedgerItemForSms(stableId) == null) {
+            if (parsedType == TransactionType.INCOME) {
+                val claim = findPaymentForAmount(parsedAmount, receivedAt)
+                if (claim != null) {
+                    // The owner's payment is already waiting, so the SMS belongs to it.
+                    db.updateMessageMatch(stableId, claim.id)
+                    bump()
+                    return true
+                }
+            }
+            val now = System.currentTimeMillis()
+            val isIncome = parsedType == TransactionType.INCOME
+            db.upsertLedgerItem(
+                LedgerItem(
+                    id = UUID.randomUUID().toString(),
+                    type = parsedType.name,
+                    group = GROUP_OTHER,
+                    date = DateLabels.isoDate(receivedAt),
+                    title = if (isIncome) "${parsed.bank} • බැංකුවට ලැබීම" else "${parsed.bank} • බැංකුවෙන් ගෙවීම",
+                    category = if (isIncome) "බැංකු ලැබීම" else "බැංකු ගෙවීම",
+                    note = "SMS එකෙන් යෝජනා කළා. තහවුරු කළ පසු ශේෂයට එකතු වේ.",
+                    amount = parsedAmount,
+                    confirmed = false,
+                    bank = parsed.bank,
+                    confirmedAt = 0L,
+                    createdAt = now,
+                    updatedAt = now,
+                    smsId = stableId
+                )
             )
-        )
-        if (isIncome) {
-            val claim = findPaymentForAmount(parsedAmount, receivedAt)
-            if (claim != null) db.updateMessageMatch(stableId, claim.id)
         }
         bump()
         return true
@@ -271,7 +322,7 @@ class PersonalRepository private constructor(context: Context) {
     /** A payment the owner recorded that matches this bank credit, if one is waiting. */
     private fun findPaymentForAmount(amount: Double, receivedAt: Long): Payment? = db.getPayments()
         .filter { !it.deleted && !it.verified && abs(it.amount - amount) < 0.01 }
-        .filter { receivedAt >= paymentAnchor(it) - 3 * 86_400_000L }
+        .filter { receivedAt >= paymentAnchor(it) - 3 * DAY_MS }
         .minByOrNull { abs(paymentAnchor(it) - receivedAt) }
 
     private fun paymentAnchor(p: Payment): Long = p.createdAt.takeIf { it > 0L } ?: System.currentTimeMillis()
@@ -282,39 +333,46 @@ class PersonalRepository private constructor(context: Context) {
         return db.getBankMessages()
             .filter { it.parsedType == "INCOME" && it.amount != null && abs(it.amount - payment.amount) < 0.01 }
             .filter { it.matchedPaymentId == null }
-            .filter { abs(it.receivedAt - paymentAnchor(payment)) <= 5 * 86_400_000L }
+            .filter { abs(it.receivedAt - paymentAnchor(payment)) <= 5 * DAY_MS }
             .minByOrNull { abs(it.receivedAt - paymentAnchor(payment)) }
     }
 
-    /** Only I can confirm a payment, and that is what moves the owner's due/paid figures. */
+    /**
+     * Confirming a Max payment is what adds it to the bank balance. It writes an already
+     * confirmed Max income entry, replacing any proposal the bank SMS had made.
+     */
     suspend fun verifyPayment(paymentId: String, smsId: String?, allowWithoutSms: Boolean = false): Result<Unit> {
-        val payment = db.getPayment(paymentId) ?: return Result.failure(IllegalStateException("Payment not found"))
+        val payment = db.getPayment(paymentId) ?: return Result.failure(IllegalStateException("ගෙවීම හමු නොවීය"))
         if (payment.verified) return Result.success(Unit)
         val message = smsId?.let { db.getBankMessage(it) }
-        if (message == null && !allowWithoutSms) return Result.failure(IllegalStateException("A matching bank SMS is required"))
+        if (message == null && !allowWithoutSms) return Result.failure(IllegalStateException("ගැළපෙන බැංකු SMS එකක් අවශ්‍යයි"))
         val now = System.currentTimeMillis()
         val verified = payment.copy(verified = true, verifiedAt = now, updatedAt = now)
         db.upsertPayment(verified)
         if (message != null) {
             db.updateMessageMatch(message.id, payment.id)
-            db.updateTransactionLink(message.id, payment.id)
-        } else {
-            db.insertTransaction(
-                Txn(
-                    id = UUID.randomUUID().toString(),
-                    type = "INCOME",
-                    amount = payment.amount,
-                    description = "Max Advertising • " + payment.note.ifBlank { "Payment" },
-                    category = "Project payment",
-                    source = "PROJECT_VERIFY",
-                    smsId = null,
-                    bank = "Max Advertising",
-                    occurredAt = now,
-                    createdAt = now,
-                    linkedPaymentId = payment.id
-                )
-            )
+            db.deleteLedgerItemsForSms(message.id)
         }
+        val existing = db.getLedgerItemForPayment(payment.id)
+        if (existing != null) db.deleteLedgerItem(existing.id)
+        db.upsertLedgerItem(
+            LedgerItem(
+                id = if (existing != null) existing.id else UUID.randomUUID().toString(),
+                type = "INCOME",
+                group = GROUP_MAX,
+                date = payment.date,
+                title = "Max Advertising • " + payment.note.ifBlank { "ගෙවීම" },
+                category = GROUP_MAX,
+                note = payment.note,
+                amount = payment.amount,
+                confirmed = true,
+                bank = "Max Advertising",
+                confirmedAt = now,
+                createdAt = payment.createdAt.takeIf { it > 0L } ?: now,
+                updatedAt = now,
+                paymentId = payment.id
+            )
+        )
         bump()
         return runCatching {
             CloudStore.update { state ->
@@ -331,12 +389,12 @@ class PersonalRepository private constructor(context: Context) {
 
     fun scanInbox(days: Int = 30): Int {
         val setupAt = db.getSetting("setup_at", "0").toLongOrNull() ?: 0L
-        val since = maxOf(setupAt, System.currentTimeMillis() - days * 86_400_000L)
+        val since = maxOf(setupAt, System.currentTimeMillis() - days * DAY_MS)
         var imported = 0
         appContext.contentResolver.query(
             Telephony.Sms.Inbox.CONTENT_URI,
             arrayOf("_id", "address", "body", "date"),
-            "date>=?",
+            "date>?",
             arrayOf(since.toString()),
             "date DESC"
         )?.use { c ->
@@ -376,18 +434,37 @@ class PersonalRepository private constructor(context: Context) {
         }
         val paidTotal = rows.sumOf { it.paid }.toDouble()
         if (paidTotal > 0.0 && db.getPayment(HISTORY_PAYMENT_ID) == null) {
-            db.upsertPayment(
-                Payment(
-                    id = HISTORY_PAYMENT_ID,
-                    date = "2026-11-30",
-                    amount = paidTotal,
-                    note = "මේ වසරේ project වලට ලැබුණු මුදල් (spreadsheet)",
-                    verified = true,
-                    verifiedAt = now,
-                    updatedAt = now,
-                    createdAt = now
-                )
+            val historical = Payment(
+                id = HISTORY_PAYMENT_ID,
+                date = "2026-11-30",
+                amount = paidTotal,
+                note = "මේ වසරේ project වලට ලැබුණු මුදල් (spreadsheet)",
+                verified = true,
+                verifiedAt = now,
+                updatedAt = now,
+                createdAt = now
             )
+            db.upsertPayment(historical)
+            if (db.getLedgerItemForPayment(HISTORY_PAYMENT_ID) == null) {
+                db.upsertLedgerItem(
+                    LedgerItem(
+                        id = UUID.randomUUID().toString(),
+                        type = "INCOME",
+                        group = GROUP_MAX,
+                        date = historical.date,
+                        title = "Max Advertising • " + historical.note,
+                        category = GROUP_MAX,
+                        note = historical.note,
+                        amount = paidTotal,
+                        confirmed = true,
+                        bank = "Max Advertising",
+                        confirmedAt = now,
+                        createdAt = now,
+                        updatedAt = now,
+                        paymentId = HISTORY_PAYMENT_ID
+                    )
+                )
+            }
         }
         db.setSetting("imported_projects", "1")
         bump()
@@ -397,6 +474,7 @@ class PersonalRepository private constructor(context: Context) {
     private fun bump() { _revision.value = _revision.value + 1 }
 
     companion object {
+        private const val DAY_MS = 86_400_000L
         private const val IMPORT_BASE = 1_600_000_000_000L
         private const val HISTORY_PAYMENT_ID = "pay_spreadsheet_history"
         @Volatile private var instance: PersonalRepository? = null

@@ -29,9 +29,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.time.Instant
 import java.time.LocalDate
-import java.time.ZoneId
 
 enum class ReportPeriod(val label: String) {
     MONTH("මේ මාසය"),
@@ -53,19 +51,19 @@ fun ReportsScreen(snapshot: PersonalSnapshot) {
     }
     val from = range.first
     val to = range.second
-    fun dateOf(ts: Long): LocalDate = Instant.ofEpochMilli(ts).atZone(ZoneId.systemDefault()).toLocalDate()
     fun inRange(d: LocalDate): Boolean = (from == null || !d.isBefore(from)) && (to == null || !d.isAfter(to))
 
-    val txns = snapshot.transactions.filter { inRange(dateOf(it.occurredAt)) }
-    val bankIncome = txns.filter { it.type == "INCOME" }.sumOf { it.amount }
-    val bankExpense = txns.filter { it.type == "EXPENSE" }.sumOf { it.amount }
-    val projects = snapshot.projects.filter { inRange(runCatching { LocalDate.parse(it.date) }.getOrDefault(LocalDate.MIN)) }
-    val paidInRange = snapshot.payments.filter { it.verified && inRange(runCatching { LocalDate.parse(it.date) }.getOrDefault(LocalDate.MIN)) }.sumOf { it.amount }
-    val otherIncome = snapshot.otherIncomes.filter { inRange(runCatching { LocalDate.parse(it.date) }.getOrDefault(LocalDate.MIN)) }.sumOf { it.amount }
-    val cats = txns.filter { it.type == "EXPENSE" }.groupBy { it.category.ifBlank { "වෙනත්" } }.mapValues { e -> e.value.sumOf { it.amount } }.toList().sortedByDescending { it.second }.take(6)
+    // Confirmed entries only: unconfirmed rows have not moved any money yet.
+    val entries = snapshot.ledger
+        .filter { it.confirmed && inRange(runCatching { LocalDate.parse(it.date) }.getOrDefault(LocalDate.MIN)) }
+    val bankIncome = entries.filter { it.type == "INCOME" }.sumOf { it.amount }
+    val bankExpense = entries.filter { it.type == "EXPENSE" }.sumOf { it.amount }
+    val maxIncome = entries.filter { it.group == "MAX" }.sumOf { it.amount }
+    val otherIncome = entries.filter { it.group != "MAX" && it.type == "INCOME" }.sumOf { it.amount }
+    val cats = entries.filter { it.type == "EXPENSE" }.groupBy { it.category.ifBlank { "වෙනත්" } }.mapValues { e -> e.value.sumOf { it.amount } }.toList().sortedByDescending { it.second }.take(6)
     val maxCat = cats.maxOfOrNull { it.second } ?: 1.0
     val bars = monthRange(6).map { mk ->
-        val t = snapshot.transactions.filter { dateOf(it.occurredAt).toString().take(7) == mk }
+        val t = entries.filter { it.date.take(7) == mk }
         MonthBar(mk.substring(5).trimStart('0'), t.filter { it.type == "INCOME" }.sumOf { it.amount }, t.filter { it.type == "EXPENSE" }.sumOf { it.amount })
     }
     val periodLabel = when (period) {
@@ -112,20 +110,20 @@ fun ReportsScreen(snapshot: PersonalSnapshot) {
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MetricTile("බැංකු ආදායම", Money.format(bankIncome), IncomeGreen, Modifier.weight(1f))
-                MetricTile("බැංකු වියදම", Money.format(bankExpense), ExpenseRed, Modifier.weight(1f))
+                MetricTile("ලැබුණු ආදායම", Money.format(bankIncome), IncomeGreen, Modifier.weight(1f))
+                MetricTile("වියදම", Money.format(bankExpense), ExpenseRed, Modifier.weight(1f))
             }
         }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MetricTile("Max ලැබුණා", Money.format(paidInRange), Amber, Modifier.weight(1f))
-                MetricTile("වෙනත් ආදායම", Money.format(otherIncome), Color(0xFF2563EB), Modifier.weight(1f))
+                MetricTile("Max Advertising", Money.format(maxIncome), Amber, Modifier.weight(1f))
+                MetricTile("මගේ අනෙකුත් ආදායම්", Money.format(otherIncome), Color(0xFF2563EB), Modifier.weight(1f))
             }
         }
         item {
             Surface(color = Color.White, shape = RoundedCornerShape(18.dp), border = BorderStroke(1.dp, CardBorder)) {
                 Column(Modifier.padding(14.dp)) {
-                    Text("මාස 6ක බැංකු ප්‍රවණතාව", style = MaterialTheme.typography.titleMedium, color = Ink)
+                    Text("මාස 6ක ආදායම් සහ වියදම්", style = MaterialTheme.typography.titleMedium, color = Ink)
                     Spacer(Modifier.height(4.dp))
                     MonthlyBarChart(bars, Modifier.fillMaxWidth())
                 }
@@ -162,7 +160,7 @@ fun ReportsScreen(snapshot: PersonalSnapshot) {
             Surface(color = Color(0xFFF0FDFA), shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, Color(0xFF99F6E4))) {
                 Column(Modifier.padding(14.dp)) {
                     Text("PDF වාර්තාව", style = MaterialTheme.typography.titleMedium, color = Teal)
-                    Text("$periodLabel • බැංකු ගනුදෙනු, Max projects, වෙනත් ආදායම් සහ වියදම් වර්ග", style = MaterialTheme.typography.bodyMedium, color = Color(0xFF115E59))
+                    Text("$periodLabel • තහවුරු කළ ආදායම්, වියදම් සහ Max Advertising ගිණුම", style = MaterialTheme.typography.bodyMedium, color = Color(0xFF115E59))
                     Spacer(Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(onClick = { generate(false) }, modifier = Modifier.weight(1f)) {
@@ -179,7 +177,7 @@ fun ReportsScreen(snapshot: PersonalSnapshot) {
         }
         item {
             Text(
-                "PDF එකේ ඔබේ පෞද්ගලික බැංකු ගනුදෙනු ඇතුළත් වේ. එය අවශ්‍ය පුද්ගලයාට පමණක් share කරන්න.",
+                "PDF එකේ ඔබේ පෞද්ගලික ආදායම් සහ වියදම් ඇතුළත් වේ. එය අවශ්‍ය පුද්ගලයාට පමණක් share කරන්න.",
                 style = MaterialTheme.typography.labelSmall, color = Color(0xFF94A3B8), modifier = Modifier.padding(bottom = 8.dp)
             )
         }

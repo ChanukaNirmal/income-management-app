@@ -2,15 +2,15 @@ package com.incomebalance.personal.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Email
-import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -23,38 +23,31 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.incomebalance.core.DateLabels
 import com.incomebalance.core.Money
+import com.incomebalance.personal.advice.Advice
+import com.incomebalance.personal.advice.Verdict
+import com.incomebalance.personal.data.LedgerItem
 import com.incomebalance.personal.data.PersonalSnapshot
 import com.incomebalance.personal.data.SyncStatus
-import java.time.Instant
 import java.time.LocalDate
-import java.time.ZoneId
 
-private fun monthKeyOf(timestamp: Long): String =
-    Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault()).toLocalDate().toString().take(7)
-
+/** Home shows the bank balance, what still needs confirming and this month's advice. */
 @Composable
 fun HomeScreen(
     snapshot: PersonalSnapshot,
+    onOpenSettings: () -> Unit,
+    advice: Advice,
     sync: SyncStatus,
     hasSmsPermission: Boolean,
-    onOpenMessages: () -> Unit,
-    onOpenBusiness: () -> Unit,
     onRequestSms: () -> Unit,
-    onVerifyPayment: (String) -> Unit
+    onGoMax: () -> Unit,
+    onGoOther: () -> Unit,
+    onConfirm: (String) -> Unit
 ) {
     val thisMonth = LocalDate.now().toString().take(7)
-    val monthly = snapshot.transactions.filter { monthKeyOf(it.occurredAt) == thisMonth }
-    val income = monthly.filter { it.type == "INCOME" }.sumOf { it.amount }
-    val expense = monthly.filter { it.type == "EXPENSE" }.sumOf { it.amount }
-    val pending = snapshot.awaitingPayments
-    val bars = monthRange(6).map { mk ->
-        val t = snapshot.transactions.filter { monthKeyOf(it.occurredAt) == mk }
-        MonthBar(
-            label = mk.substring(5).trimStart('0'),
-            income = t.filter { it.type == "INCOME" }.sumOf { it.amount },
-            expense = t.filter { it.type == "EXPENSE" }.sumOf { it.amount }
-        )
-    }
+    val monthItems = snapshot.ofMonth(thisMonth)
+    val income = monthItems.filter { it.confirmed && it.type == "INCOME" }.sumOf { it.amount }
+    val expense = monthItems.filter { it.confirmed && it.type == "EXPENSE" }.sumOf { it.amount }
+    val pending = snapshot.unconfirmed
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -67,101 +60,154 @@ fun HomeScreen(
                     Text("ආයුබෝවන් 👋", style = MaterialTheme.typography.bodyMedium, color = Muted)
                     Text(DateLabels.monthLabel(thisMonth), style = MaterialTheme.typography.titleLarge, color = Ink)
                 }
-                Surface(color = TealSoft, shape = RoundedCornerShape(10.dp)) {
-                    Text("LKR", modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp), style = MaterialTheme.typography.labelSmall, color = Teal)
+                IconButton(onClick = onOpenSettings) {
+                    Icon(Icons.Filled.Settings, contentDescription = "සැකසුම්", tint = Color(0xFF64748B))
                 }
             }
         }
-        item { BalanceHero(snapshot.bankBalance, income, expense) }
+        item { BalanceHero(snapshot.bankBalance, income, expense, pending.sumOf { it.amount }) }
+
         if (!hasSmsPermission) {
             item {
                 Surface(
-                    color = Color(0xFFFFFBEB), shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, Color(0xFFFDE68A)),
-                    modifier = Modifier.fillMaxWidth().clickable { onRequestSms() }
+                    color = WarnAmberSoft, shape = RoundedCornerShape(14.dp), border = BorderStroke(1.dp, WarnAmberBorder),
+                    onClick = onRequestSms
                 ) {
-                    Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(34.dp).clip(CircleShape).background(Color(0xFFFEF3C7)), contentAlignment = Alignment.Center) {
-                            Icon(Icons.Filled.Email, null, tint = Color(0xFFB45309), modifier = Modifier.size(18.dp))
-                        }
-                        Spacer(Modifier.width(10.dp))
+                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
-                            Text("බැංකු SMS කියවීමට අවසර දෙන්න", fontWeight = FontWeight.SemiBold, color = Color(0xFF92400E), style = MaterialTheme.typography.bodyMedium)
-                            Text("SMS වලින් ගනුදෙනු ස්වයංක්‍රීයව සටහන් වේ. දත්ත phone එකේම රැඳේ.", style = MaterialTheme.typography.labelSmall, color = Color(0xFF92400E))
+                            Text("SMS අවසරය දෙන්න", fontWeight = FontWeight.SemiBold, color = WarnAmber, style = MaterialTheme.typography.bodyMedium)
+                            Text("බැංකු SMS එකක් ආ විට තහවුරු කිරීමට යෝජනාවක් සාදයි", style = MaterialTheme.typography.labelSmall, color = WarnAmber)
                         }
-                        Text("→", color = Color(0xFF92400E), fontSize = 18.sp)
+                        Text("→", color = WarnAmber, fontSize = 18.sp)
                     }
                 }
             }
         }
         if (sync.error != null) {
             item {
-                Surface(color = Color(0xFFFFF1F2), shape = RoundedCornerShape(12.dp), border = BorderStroke(1.dp, Color(0xFFFECDD3))) {
-                    Text("Cloud sync: ${sync.error}", modifier = Modifier.padding(10.dp), color = ExpenseRed, style = MaterialTheme.typography.labelSmall)
+                Surface(color = ExpenseSoft, shape = RoundedCornerShape(12.dp)) {
+                    Text("Sync: " + sync.error, modifier = Modifier.padding(10.dp), color = ExpenseRed, style = MaterialTheme.typography.labelSmall)
                 }
             }
         }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MetricTile("Max ලැබුණා", Money.format(snapshot.paid), IncomeGreen, Modifier.weight(1f))
-                MetricTile("Max ඉතිරි", Money.format(snapshot.due), Color(0xFFB45309), Modifier.weight(1f))
-            }
-        }
+
+        // ---- Today's advice, in Sinhala ----
+        item { AdviceCard(advice, onGoOther) }
+
+        // ---- Everything waiting for my confirmation ----
         if (pending.isNotEmpty()) {
             item {
-                Surface(color = Color(0xFFECFDF5), shape = RoundedCornerShape(18.dp), border = BorderStroke(1.dp, Color(0xFFA7F3D0))) {
-                    Column(Modifier.padding(14.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("තහවුරු කිරීම අවශ්‍ය ගෙවීම්", style = MaterialTheme.typography.titleMedium, color = Color(0xFF065F46), modifier = Modifier.weight(1f))
-                            Text("${pending.size}", style = MaterialTheme.typography.titleMedium, color = Color(0xFF047857))
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        pending.take(2).forEach { p ->
-                            Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text(p.note.ifBlank { "අයිතිකරු ගෙවීම" }, style = MaterialTheme.typography.bodyMedium, color = Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(Money.format(p.amount), style = MaterialTheme.typography.labelSmall, color = Muted)
-                                }
-                                TextButton(onClick = { onVerifyPayment(p.id) }) { Text("තහවුරු කරන්න") }
-                            }
-                        }
-                        if (pending.size > 2) TextButton(onClick = onOpenBusiness) { Text("සියල්ල බලන්න") }
-                    }
-                }
+                SectionHeader("තහවුරු කිරීමට ඇත (" + pending.size + ")", "සියල්ල තහවුරු", {
+                    pending.forEach { onConfirm(it.id) }
+                })
+            }
+            items(pending, key = { it.id }) { item ->
+                LedgerRow(item, onEdit = { onGoOther() }, onDelete = { onGoOther() }, onConfirm = { onConfirm(item.id) })
+            }
+        }
+
+        // ---- The two pages ----
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                ShortcutCard(
+                    title = "Max Advertising",
+                    value = Money.format(snapshot.due),
+                    hint = "ඉතිරි මුදල",
+                    tint = Amber,
+                    onClick = onGoMax,
+                    modifier = Modifier.weight(1f)
+                )
+                ShortcutCard(
+                    title = "මගේ ආදායම් සහ වියදම්",
+                    value = pending.count { it.group == "OTHER" }.toString() + "ක්",
+                    hint = "තහවුරු කිරීමට ඇත",
+                    tint = Teal,
+                    onClick = onGoOther,
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
         item {
-            Surface(color = Color.White, shape = RoundedCornerShape(18.dp), border = BorderStroke(1.dp, CardBorder)) {
-                Column(Modifier.padding(14.dp)) {
-                    SectionHeader("ආදායම් / වියදම් ප්‍රවණතා", "සියල්ල", onOpenMessages)
-                    MonthlyBarChart(bars, Modifier.fillMaxWidth())
-                }
-            }
+            InfoNote("බැංකු ශේෂය = ආරම්භක ශේෂය + තහවුරු කළ ආදායම් − තහවුරු කළ වියදම්")
+            Spacer(Modifier.height(56.dp))
         }
-        item {
-            Row(Modifier.fillMaxWidth().padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("නවතම ගනුදෙනු", style = MaterialTheme.typography.titleMedium, color = Ink, modifier = Modifier.weight(1f))
-                TextButton(onClick = onOpenMessages) { Text("සියල්ල") }
+    }
+}
+
+@Composable
+private fun AdviceCard(advice: Advice, onOpen: () -> Unit) {
+    val accent = when (advice.verdict) {
+        Verdict.GOOD -> IncomeGreen
+        Verdict.WATCH -> WarnAmber
+        Verdict.RISK -> ExpenseRed
+    }
+    val soft = when (advice.verdict) {
+        Verdict.GOOD -> Color(0xFFECFDF5)
+        Verdict.WATCH -> WarnAmberSoft
+        Verdict.RISK -> Color(0xFFFFF1F2)
+    }
+    Surface(color = Color.White, shape = RoundedCornerShape(18.dp), border = BorderStroke(1.dp, CardBorder)) {
+        Column(Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Info, null, tint = accent, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("මේ මාසෙ වියදම් කරන්න පුළුවන් මුදල", style = MaterialTheme.typography.titleMedium, color = Ink, modifier = Modifier.weight(1f))
             }
-        }
-        if (snapshot.transactions.isEmpty()) {
-            item { EmptyState("තවම ගනුදෙනු නැත", "බැංකු SMS එකක් ආ විට හෝ manual ගනුදෙනුවක් එකතු කළ විට මෙහි පෙනේ.") }
-        } else {
-            item {
-                Surface(color = Color.White, shape = RoundedCornerShape(18.dp), border = BorderStroke(1.dp, CardBorder)) {
-                    Column(Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) {
-                        snapshot.transactions.take(5).forEachIndexed { i, txn ->
-                            TransactionRow(txn)
-                            if (i < minOf(4, snapshot.transactions.size - 1)) HorizontalDivider(color = CardBorder)
-                        }
-                    }
-                }
-            }
-        }
-        item {
+            Spacer(Modifier.height(10.dp))
+            Text(Money.format(advice.suggestedSpend), style = MaterialTheme.typography.headlineSmall, color = accent)
             Text(
-                "බැංකු ශේෂය = ආරම්භක ශේෂය + ලැබීම් − ගෙවීම්. Max ගෙවීම් මාසිකව ලැබෙන නිසා ඒවා වෙනම පෙන්වයි.",
-                style = MaterialTheme.typography.labelSmall, color = Color(0xFF94A3B8), modifier = Modifier.padding(vertical = 8.dp)
+                "දිනකට " + Money.format(advice.perDay) + " පමණ • වියදම් කළා " + Money.format(advice.spentThisMonth),
+                style = MaterialTheme.typography.labelSmall, color = Muted
             )
+            Spacer(Modifier.height(10.dp))
+            LinearProgressIndicator(
+                progress = { advice.monthLeft.coerceIn(0f, 1f) },
+                modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(3.dp)),
+                color = accent,
+                trackColor = Color(0xFFF1F5F9)
+            )
+            Spacer(Modifier.height(4.dp))
+            Text("මාසයෙන් ඉතිරි වී ඇත්තේ " + (advice.monthLeft * 100).toInt() + "%", style = MaterialTheme.typography.labelSmall, color = Muted)
+            Spacer(Modifier.height(12.dp))
+            Surface(color = soft, shape = RoundedCornerShape(12.dp)) {
+                Text(
+                    advice.headline,
+                    modifier = Modifier.padding(12.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = accent
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            TextButton(onClick = onOpen, modifier = Modifier.align(Alignment.End)) { Text("සම්පූර්ණ උපදෙස් බලන්න", color = Teal) }
+        }
+    }
+}
+
+@Composable
+private fun ShortcutCard(
+    title: String,
+    value: String,
+    hint: String,
+    tint: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        color = Color.White,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, CardBorder),
+        onClick = onClick
+    ) {
+        Column(Modifier.padding(14.dp)) {
+            Box(Modifier.size(30.dp).clip(CircleShape).background(tint.copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
+                Icon(Icons.Filled.Check, null, tint = tint, modifier = Modifier.size(16.dp))
+            }
+            Spacer(Modifier.height(10.dp))
+            Text(title, style = MaterialTheme.typography.labelLarge, color = Ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(4.dp))
+            Text(value, style = MaterialTheme.typography.titleMedium, color = tint, maxLines = 1)
+            Text(hint, style = MaterialTheme.typography.labelSmall, color = Muted, maxLines = 1)
         }
     }
 }

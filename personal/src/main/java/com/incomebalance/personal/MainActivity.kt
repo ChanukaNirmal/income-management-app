@@ -8,7 +8,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Email
@@ -22,14 +25,17 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.incomebalance.core.Money
+import com.incomebalance.personal.advice.Advisor
 import com.incomebalance.personal.data.PersonalRepository
 import com.incomebalance.personal.ui.*
 import kotlinx.coroutines.Dispatchers
@@ -50,6 +56,28 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private enum class Page(val label: String) {
+    HOME("මුල් පිටුව"),
+    MAX("Max"),
+    MONEY("මගේ ගණුදෙනු"),
+    ADVICE("උපදෙස්"),
+    REPORTS("වාර්තා")
+}
+
+/** Which dialog is open right now. Keeping this in one place keeps the screens simple. */
+private sealed interface Sheet {
+    data object NewIncome : Sheet
+    data object NewExpense : Sheet
+    data class Entry(val id: String) : Sheet
+    data object Project : Sheet
+    data class EditProject(val id: String) : Sheet
+    data object Payment : Sheet
+    data class EditPayment(val id: String) : Sheet
+    data class VerifyPayment(val id: String) : Sheet
+    data class Delete(val kind: String, val id: String) : Sheet
+    data object Settings : Sheet
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PersonalApp(repo: PersonalRepository) {
@@ -58,284 +86,296 @@ fun PersonalApp(repo: PersonalRepository) {
     val revision by repo.revision.collectAsState()
     val sync by repo.sync.collectAsState()
     val snapshot = remember(revision) { repo.snapshot() }
+    val advice = remember(revision) { Advisor.advise(snapshot) }
     val snackbar = remember { SnackbarHostState() }
-    var tab by rememberSaveable { mutableIntStateOf(0) }
-    var businessMode by rememberSaveable { mutableStateOf(BusinessMode.PROJECTS) }
-    var showAddTxn by remember { mutableStateOf(false) }
-    var showAddProject by remember { mutableStateOf(false) }
-    var editingProjectId by remember { mutableStateOf<String?>(null) }
-    var showAddPayment by remember { mutableStateOf(false) }
-    var editingPaymentId by remember { mutableStateOf<String?>(null) }
-    var showAddIncome by remember { mutableStateOf(false) }
-    var showSettings by remember { mutableStateOf(false) }
-    var selectedPaymentId by remember { mutableStateOf<String?>(null) }
-    var pendingDelete by remember { mutableStateOf<String?>(null) }
-    var confirmDelete by remember { mutableStateOf<String?>(null) }
+    var page by rememberSaveable { mutableStateOf(Page.HOME.name) }
+    var sheet by remember { mutableStateOf<Sheet?>(null) }
     var permissionRefresh by remember { mutableIntStateOf(0) }
 
     val smsPermissions = arrayOf(Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_SMS)
-    fun hasSms(): Boolean = smsPermissions.all { ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED }
-    val hasSmsPermission = remember(permissionRefresh) { hasSms() }
+    fun hasSms(): Boolean = smsPermissions.all {
+        ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+    }
+    // permissionRefresh forces re-evaluation after the user answers the permission dialog.
+    val smsGranted = remember(permissionRefresh) { hasSms() }
 
-    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+    fun toast(message: String) {
+        scope.launch { snackbar.showSnackbar(message) }
+    }
+
+    val smsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
         permissionRefresh++
-        if (result.values.all { it }) Toast.makeText(context, "SMS අවසරය ලබා දී ඇත", Toast.LENGTH_SHORT).show()
-        else Toast.makeText(context, "SMS අවසරය ලබා දී නැත. Settings වලින් පසුව දෙන්න.", Toast.LENGTH_LONG).show()
+        if (result.values.all { it }) {
+            scope.launch(Dispatchers.IO) {
+                val imported = repo.scanInbox()
+                withContext(Dispatchers.Main) {
+                    toast(if (imported > 0) "බැංකු SMS " + imported + "ක් හමු විය" else "අලුත් බැංකු SMS නැත")
+                }
+            }
+        }
     }
 
-    LaunchedEffect(snapshot.setupComplete) {
-        if (snapshot.setupComplete) repo.syncCloud()
-    }
-
+    // A new bank SMS arrives while the app is open: store it as a waiting proposal.
     val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, snapshot.setupComplete) {
+    DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME && snapshot.setupComplete) scope.launch { repo.syncCloud() }
+            if (event == Lifecycle.Event.ON_RESUME) {
+                permissionRefresh++
+                if (hasSms()) scope.launch(Dispatchers.IO) { repo.scanInbox(days = 1) }
+            }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    fun requestSms() { permissionLauncher.launch(smsPermissions) }
-    fun syncNow() { scope.launch {
-        val result = repo.syncCloud()
-        if (result.isFailure) snackbar.showSnackbar(result.exceptionOrNull()?.message ?: "Sync failed")
-    } }
+    LaunchedEffect(Unit) {
+        if (!repo.snapshot().setupComplete) return@LaunchedEffect
+        repo.importPastProjects()
+        scope.launch(Dispatchers.IO) { repo.syncCloud() }
+    }
 
     if (!snapshot.setupComplete) {
-        SetupScreen { balance -> repo.completeSetup(balance) }
+        SetupScreen(onStart = { repo.completeSetup(it) })
         return
     }
 
-    val tabs = listOf("මුල් පිටුව", "SMS", "ව්‍යාපාර", "වාර්තා")
-    val icons = listOf(Icons.Filled.Home, Icons.Filled.Email, Icons.Filled.List, Icons.Filled.Star)
+    fun confirmEntry(id: String) {
+        val item = snapshot.ledger.firstOrNull { it.id == id }
+        repo.confirmEntry(id)
+        if (item != null) {
+            toast(
+                (if (item.type == "INCOME") "ලැබීම තහවුරු විය: +" else "වියදම තහවුරු විය: −") + Money.format(item.amount)
+            )
+        }
+    }
 
     Scaffold(
         containerColor = AppBg,
         snackbarHost = { SnackbarHost(snackbar) },
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("මගේ ඉපැයීම්", style = MaterialTheme.typography.titleLarge, color = Ink)
-                        Text(tabs[tab] + " • Income Balance", style = MaterialTheme.typography.labelSmall, color = Muted)
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(containerColor = AppBg),
-                actions = {
-                    IconButton(onClick = { syncNow() }, enabled = !sync.syncing) {
-                        if (sync.syncing) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Teal)
-                        else Icon(Icons.Filled.Refresh, contentDescription = "Sync", tint = Muted)
-                    }
-                    IconButton(onClick = { showSettings = true }) {
-                        Icon(Icons.Filled.Settings, contentDescription = "Settings", tint = Muted)
-                    }
-                }
-            )
+        floatingActionButton = {
+            when (Page.valueOf(page)) {
+                Page.HOME -> ExtendedFloatingActionButton(
+                    onClick = { page = Page.MONEY.name; sheet = Sheet.NewIncome },
+                    containerColor = Teal,
+                    contentColor = Color.White,
+                    icon = { Icon(Icons.Filled.Add, contentDescription = null) },
+                    text = { Text("එකතු කරන්න", fontWeight = FontWeight.SemiBold) }
+                )
+                Page.MONEY -> ExtendedFloatingActionButton(
+                    onClick = { sheet = Sheet.NewExpense },
+                    containerColor = Teal,
+                    contentColor = Color.White,
+                    icon = { Icon(Icons.Filled.Add, contentDescription = null) },
+                    text = { Text("වියදමක් එකතු කරන්න", fontWeight = FontWeight.SemiBold) }
+                )
+                else -> Unit
+            }
         },
         bottomBar = {
-            NavigationBar(containerColor = Color.White, tonalElevation = 0.dp) {
-                tabs.forEachIndexed { i, label ->
-                    NavigationBarItem(
-                        selected = tab == i,
-                        onClick = { tab = i },
-                        icon = { Icon(icons[i], contentDescription = label, modifier = Modifier.size(21.dp)) },
-                        label = { Text(label, fontSize = 10.sp) },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = Teal, selectedTextColor = Teal, indicatorColor = TealSoft,
-                            unselectedIconColor = Muted, unselectedTextColor = Muted
-                        )
-                    )
+            Surface(color = Color.White, shadowElevation = 12.dp, border = BorderStroke(1.dp, CardBorder)) {
+                Row(
+                    Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 4.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    Page.entries.forEach { p ->
+                        val selected = page == p.name
+                        val icon = when (p) {
+                            Page.HOME -> Icons.Filled.Home
+                            Page.MAX -> Icons.Filled.Star
+                            Page.MONEY -> Icons.Filled.List
+                            Page.ADVICE -> Icons.Filled.Email
+                            Page.REPORTS -> Icons.Filled.Refresh
+                        }
+                        val tint = if (selected) Teal else Color(0xFF94A3B8)
+                        Column(
+                            Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { page = p.name }
+                                .padding(vertical = 6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(icon, contentDescription = p.label, tint = tint, modifier = Modifier.size(22.dp))
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                p.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tint,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
             }
         },
-        floatingActionButton = {
-            when (tab) {
-                0, 1 -> FloatingActionButton(onClick = { showAddTxn = true }, containerColor = Teal) {
-                    Icon(Icons.Filled.Add, contentDescription = "Add transaction", tint = Color.White)
-                }
-                2 -> FloatingActionButton(
-                    onClick = {
-                        if (businessMode == BusinessMode.INCOME) showAddIncome = true
-                        else showAddPayment = true
-                    },
-                    containerColor = Teal
-                ) { Icon(Icons.Filled.Add, contentDescription = "Add", tint = Color.White) }
-            }
-        }
-    ) { padding ->
-        Box(Modifier.padding(padding).fillMaxSize()) {
-            when (tab) {
-                0 -> HomeScreen(
+    ) { inner ->
+        Box(Modifier.padding(inner)) {
+            when (Page.valueOf(page)) {
+                Page.HOME -> HomeScreen(
                     snapshot = snapshot,
+                    onOpenSettings = { sheet = Sheet.Settings },
+                    advice = advice,
                     sync = sync,
-                    hasSmsPermission = hasSmsPermission,
-                    onOpenMessages = { tab = 1 },
-                    onOpenBusiness = { tab = 2; businessMode = BusinessMode.PROJECTS },
-                    onRequestSms = { requestSms() },
-                    onVerifyPayment = { selectedPaymentId = it }
+                    hasSmsPermission = smsGranted,
+                    onRequestSms = { smsLauncher.launch(smsPermissions) },
+                    onGoMax = { page = Page.MAX.name },
+                    onGoOther = { page = Page.MONEY.name },
+                    onConfirm = { confirmEntry(it) }
                 )
-                1 -> MessagesScreen(snapshot, hasSmsPermission, onRequestSms = { requestSms() })
-                2 -> BusinessScreen(
+                Page.MAX -> MaxScreen(
                     snapshot = snapshot,
-                    mode = businessMode,
-                    onModeChange = { businessMode = it },
-                    onAddProject = { showAddProject = true },
-                    onEditProject = { editingProjectId = it },
-                    onDeleteProject = { id ->
-                        pendingDelete = id
-                        confirmDelete = "project"
-                    },
-                    onAddPayment = { showAddPayment = true },
-                    onEditPayment = { editingPaymentId = it },
-                    onDeletePayment = { id ->
-                        pendingDelete = id
-                        confirmDelete = "ගෙවීම"
-                    },
-                    onVerifyPayment = { selectedPaymentId = it },
-                    onAddIncome = { showAddIncome = true },
-                    onDeleteIncome = { id ->
-                        repo.deleteOtherIncome(id)
-                        Toast.makeText(context, "ආදායම ඉවත් කරන ලදී", Toast.LENGTH_SHORT).show()
-                    }
+                    onAddProject = { sheet = Sheet.Project },
+                    onEditProject = { sheet = Sheet.EditProject(it) },
+                    onDeleteProject = { sheet = Sheet.Delete("project", it) },
+                    onAddPayment = { sheet = Sheet.Payment },
+                    onEditPayment = { sheet = Sheet.EditPayment(it) },
+                    onDeletePayment = { sheet = Sheet.Delete("payment", it) },
+                    onVerifyPayment = { sheet = Sheet.VerifyPayment(it) }
                 )
-                else -> ReportsScreen(snapshot)
+                Page.MONEY -> MyMoneyScreen(
+                    snapshot = snapshot,
+                    onAdd = { type -> sheet = if (type == "INCOME") Sheet.NewIncome else Sheet.NewExpense },
+                    onEdit = { sheet = Sheet.Entry(it) },
+                    onDelete = { sheet = Sheet.Delete("entry", it) },
+                    onConfirm = { confirmEntry(it) }
+                )
+                Page.ADVICE -> AdviceScreen(snapshot, advice, onGoOther = { page = Page.MONEY.name })
+                Page.REPORTS -> ReportsScreen(snapshot)
             }
         }
     }
 
-    if (showAddTxn) {
-        AddTransactionDialog(
-            onDismiss = { showAddTxn = false },
-            onSave = { type, amount, description, category ->
-                repo.addManualTransaction(type, amount, description, category)
-                showAddTxn = false
-                Toast.makeText(context, "ගනුදෙනුව සුරකින ලදී", Toast.LENGTH_SHORT).show()
-            }
-        )
-    }
-    if (showAddProject) {
-        ProjectDialog(
-            project = null,
-            onDismiss = { showAddProject = false },
+    // ============================================================ dialogs
+    when (val s = sheet) {
+        Sheet.NewIncome, Sheet.NewExpense -> {
+            val type = if (s == Sheet.NewIncome) "INCOME" else "EXPENSE"
+            EntryDialog(
+                type = type,
+                existing = null,
+                onDismiss = { sheet = null },
+                onSave = { date, title, category, note, amount, confirmNow ->
+                    repo.addEntry(type, date, title, category, note, amount, confirmNow)
+                    toast(if (confirmNow) "එකතු විය සහ තහවුරු විය" else "එකතු විය. තහවුරු කිරීමෙන් පසු ශේෂයට එකතු වේ")
+                    sheet = null
+                }
+            )
+        }
+        is Sheet.Entry -> {
+            val existing = snapshot.ledger.firstOrNull { it.id == s.id }
+            if (existing == null) sheet = null else EntryDialog(
+                type = existing.type,
+                existing = existing,
+                onDismiss = { sheet = null },
+                onSave = { date, title, category, note, amount, confirmNow ->
+                    repo.updateEntry(existing.id, date, title, category, note, amount)
+                    if (confirmNow && !existing.confirmed) repo.confirmEntry(existing.id)
+                    toast("යාවත්කාලීන විය")
+                    sheet = null
+                }
+            )
+        }
+        Sheet.Project -> ProjectDialog(
+            existing = null,
+            onDismiss = { sheet = null },
             onSave = { date, description, amount ->
-                showAddProject = false
-                scope.launch {
-                    repo.addProject(date, description, amount)
-                    val result = repo.syncCloud()
-                    if (result.isFailure) snackbar.showSnackbar("Project saved locally. Cloud sync pending.")
-                    else snackbar.showSnackbar("Project saved and synced to Max app")
-                }
+                repo.addProject(date, description, amount)
+                toast("Max project එකතු විය")
+                sheet = null
             }
         )
-    }
-    val editingProject = snapshot.projects.firstOrNull { it.id == editingProjectId }
-    if (editingProject != null) {
-        ProjectDialog(
-            project = editingProject,
-            onDismiss = { editingProjectId = null },
-            onSave = { date, description, amount ->
-                editingProjectId = null
-                scope.launch {
-                    repo.updateProject(editingProject.id, date, description, amount)
-                    val result = repo.syncCloud()
-                    if (result.isFailure) snackbar.showSnackbar("වෙනස්කම් save විය. Cloud sync පසුව සිදුවේ.")
-                    else snackbar.showSnackbar("වෙනස්කම් save වී Max app එකට යාවත්කාලීන විය")
+        is Sheet.EditProject -> {
+            val existing = snapshot.projects.firstOrNull { it.id == s.id }
+            if (existing == null) sheet = null else ProjectDialog(
+                existing = existing,
+                onDismiss = { sheet = null },
+                onSave = { date, description, amount ->
+                    repo.updateProject(existing.id, date, description, amount)
+                    toast("යාවත්කාලීන විය")
+                    sheet = null
                 }
+            )
+        }
+        Sheet.Payment -> PaymentDialog(
+            existing = null,
+            onDismiss = { sheet = null },
+            onSave = { date, amount, note ->
+                repo.addPayment(date, amount, note)
+                toast("ගෙවීම එකතු විය. තහවුරු කළ පසු ශේෂයට එකතු වේ")
+                sheet = null
             }
         )
-    }
-    val pendingDeleteId = pendingDelete
-    if (pendingDeleteId != null) {
-        AlertDialog(
-            onDismissRequest = { pendingDelete = null },
-            title = { Text("මේ " + (confirmDelete ?: "") + " ඉවත් කරන්නද?") },
-            text = { Text("ඉවත් කළ පසු Max app එකෙනුත් ඉවත් වේ. මේ දත්ත නැවත ලබාගත නොහැක.", style = MaterialTheme.typography.bodyMedium) },
-            confirmButton = {
-                Button(onClick = {
-                    pendingDelete = null
-                    scope.launch {
-                        if (confirmDelete == "ගෙවීම") repo.deletePayment(pendingDeleteId) else repo.deleteProject(pendingDeleteId)
-                        val result = repo.syncCloud()
-                        if (result.isFailure) snackbar.showSnackbar("Local වශයෙන් ඉවත් විය")
-                        else snackbar.showSnackbar("ඉවත් කරන ලදී")
+        is Sheet.EditPayment -> {
+            val existing = snapshot.payments.firstOrNull { it.id == s.id }
+            if (existing == null) sheet = null else PaymentDialog(
+                existing = existing,
+                onDismiss = { sheet = null },
+                onSave = { date, amount, note ->
+                    repo.updatePayment(existing.id, date, amount, note)
+                    toast("යාවත්කාලීන විය")
+                    sheet = null
+                }
+            )
+        }
+        is Sheet.VerifyPayment -> {
+            val payment = snapshot.payments.firstOrNull { it.id == s.id }
+            if (payment == null) sheet = null else {
+                val message = repo.matchingMessage(payment)
+                VerifyPaymentDialog(
+                    payment = payment,
+                    message = message,
+                    onDismiss = { sheet = null },
+                    onConfirm = { smsId ->
+                        sheet = null
+                        scope.launch {
+                            val result = repo.verifyPayment(payment.id, smsId, allowWithoutSms = smsId == null)
+                            toast(
+                                if (result.isSuccess) "ලැබුණා තහවුරු විය. බැංකු ශේෂයට එකතු විය"
+                                else "තහවුරු කළ නොහැක: " + (result.exceptionOrNull()?.message ?: "")
+                            )
+                        }
                     }
-                }) { Text("ඉවත් කරන්න") }
-            },
-            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("අවලංගු") } }
-        )
-    }
-    val editingPayment = snapshot.payments.firstOrNull { it.id == editingPaymentId }
-    if (showAddPayment || editingPayment != null) {
-        PaymentDialog(
-            payment = editingPayment,
-            onDismiss = { showAddPayment = false; editingPaymentId = null },
-            onSave = { date, amount, note, verified ->
-                showAddPayment = false
-                editingPaymentId = null
-                scope.launch {
-                    if (editingPayment != null) {
-                        repo.updatePayment(editingPayment.id, date, amount, note)
-                        if (verified && !editingPayment.verified) repo.verifyPayment(editingPayment.id, null, allowWithoutSms = true)
-                    } else {
-                        val payment = repo.addPayment(date, amount, note, verified = false)
-                        if (verified) repo.verifyPayment(payment.id, null, allowWithoutSms = true)
+                )
+            }
+        }
+        is Sheet.Delete -> {
+            val label = when (s.kind) {
+                "project" -> snapshot.projects.firstOrNull { it.id == s.id }?.description ?: "project"
+                "payment" -> "Max ගෙවීමක්"
+                "entry" -> snapshot.ledger.firstOrNull { it.id == s.id }?.title ?: "ගණුදෙනුවක්"
+                else -> "ගණුදෙනුවක්"
+            }
+            ConfirmDeleteDialog(
+                what = label,
+                onDismiss = { sheet = null },
+                onConfirm = {
+                    when (s.kind) {
+                        "project" -> repo.deleteProject(s.id)
+                        "payment" -> repo.deletePayment(s.id)
+                        else -> repo.deleteEntry(s.id)
                     }
-                    val result = repo.syncCloud()
-                    if (result.isFailure) snackbar.showSnackbar("ගෙවීම save විය. Cloud sync පසුව සිදුවේ.")
-                    else snackbar.showSnackbar("ගෙවීම save වී Max app එකට යාවත්කාලීන විය")
+                    toast("ඉවත් කරන ලදී")
+                    sheet = null
                 }
-            }
-        )
-    }
-    if (showAddIncome) {
-        AddIncomeDialog(
-            onDismiss = { showAddIncome = false },
-            onSave = { date, source, description, amount ->
-                repo.addOtherIncome(date, source, description, amount)
-                showAddIncome = false
-                Toast.makeText(context, "ආදායම සුරකින ලදී", Toast.LENGTH_SHORT).show()
-            }
-        )
-    }
-    if (showSettings) {
-        SettingsDialog(
+            )
+        }
+        Sheet.Settings -> SettingsDialog(
             snapshot = snapshot,
             sync = sync,
-            hasSmsPermission = hasSmsPermission,
-            onDismiss = { showSettings = false },
-            onSaveOpeningBalance = {
-                repo.updateOpeningBalance(it)
-                Toast.makeText(context, "ආරම්භක ශේෂය යාවත්කාලීන විය", Toast.LENGTH_SHORT).show()
-            },
-            onRequestPermission = { requestSms() },
+            hasSmsPermission = smsGranted,
+            onDismiss = { sheet = null },
+            onSaveOpeningBalance = { repo.updateOpeningBalance(it); toast("ආරම්භක ශේෂය යාවත්කාලීන විය") },
+            onRequestPermission = { smsLauncher.launch(smsPermissions) },
             onScanInbox = {
-                scope.launch {
-                    val count = withContext(Dispatchers.IO) { repo.scanInbox() }
-                    Toast.makeText(context, "SMS $count ක් scan කරන ලදී", Toast.LENGTH_SHORT).show()
-                }
-            },
-            onSync = { syncNow() }
-        )
-    }
-    val selectedPayment = snapshot.payments.firstOrNull { it.id == selectedPaymentId }
-    if (selectedPayment != null) {
-        val matched = remember(selectedPayment.id, revision) { repo.matchingMessage(selectedPayment) }
-        VerifyPaymentDialog(
-            payment = selectedPayment,
-            message = matched,
-            onDismiss = { selectedPaymentId = null },
-            onConfirm = { smsId ->
-                selectedPaymentId = null
-                scope.launch {
-                    val result = repo.verifyPayment(selectedPayment.id, smsId, allowWithoutSms = smsId == null)
-                    if (result.isSuccess) {
-                        Toast.makeText(context, "ගෙවීම තහවුරු විය — agency app එකේ ගෙවිය යුතු මුදල යාවත්කාලීන විය", Toast.LENGTH_LONG).show()
-                    } else {
-                        Toast.makeText(context, result.exceptionOrNull()?.message ?: "තහවුරු කිරීම අසාර්ථක විය", Toast.LENGTH_LONG).show()
+                scope.launch(Dispatchers.IO) {
+                    val imported = repo.scanInbox()
+                    withContext(Dispatchers.Main) {
+                        toast(if (imported > 0) "SMS " + imported + "ක් හමු විය" else "අලුත් බැංකු SMS නැත")
                     }
                 }
-            }
+            },
+            onSync = { scope.launch { repo.syncCloud() } }
         )
+        null -> Unit
     }
 }

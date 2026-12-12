@@ -22,6 +22,13 @@ val AppBg = Color(0xFFF6F8F7)
 val CardBorder = Color(0xFFE5EAE8)
 val IncomeGreen = Color(0xFF047857)
 val ExpenseRed = Color(0xFFDC2626)
+val IncomeSoft = Color(0xFFDCFCE7)
+val ExpenseSoft = Color(0xFFFEE2E2)
+val InfoBlue = Color(0xFF2563EB)
+val InfoBlueSoft = Color(0xFFEFF6FF)
+val WarnAmber = Color(0xFFB45309)
+val WarnAmberSoft = Color(0xFFFFFBEB)
+val WarnAmberBorder = Color(0xFFFDE68A)
 
 private val Colors = lightColorScheme(
     primary = Teal,

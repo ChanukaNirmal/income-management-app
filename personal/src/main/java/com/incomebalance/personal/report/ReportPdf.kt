@@ -10,9 +10,7 @@ import com.incomebalance.core.DateLabels
 import com.incomebalance.core.Money
 import com.incomebalance.personal.data.PersonalSnapshot
 import java.io.File
-import java.time.Instant
 import java.time.LocalDate
-import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.min
@@ -80,7 +78,6 @@ object ReportPdf {
         }
 
         val dateFmt = DateTimeFormatter.ofPattern("dd MMM yyyy", Locale.ENGLISH)
-        fun dateOf(ts: Long): LocalDate = Instant.ofEpochMilli(ts).atZone(ZoneId.systemDefault()).toLocalDate()
         fun inRange(d: LocalDate): Boolean = (from == null || !d.isBefore(from)) && (to == null || !d.isAfter(to))
 
         // Header band
@@ -93,14 +90,16 @@ object ReportPdf {
         text("Personal finance & project income report  |  Generated " + dateFmt.format(LocalDate.now()), 9f, Color.rgb(100, 116, 139))
         y += 26f
 
-        val txns = snapshot.transactions.filter { inRange(dateOf(it.occurredAt)) }
-        val bankIncome = txns.filter { it.type == "INCOME" }.sumOf { it.amount }
-        val bankExpense = txns.filter { it.type == "EXPENSE" }.sumOf { it.amount }
+        // Only confirmed entries have moved the bank account.
+        val entries = snapshot.ledger
+            .filter { it.confirmed && inRange(runCatching { LocalDate.parse(it.date) }.getOrDefault(LocalDate.MIN)) }
+        val bankIncome = entries.filter { it.type == "INCOME" }.sumOf { it.amount }
+        val bankExpense = entries.filter { it.type == "EXPENSE" }.sumOf { it.amount }
         val projects = snapshot.projects.filter { inRange(runCatching { LocalDate.parse(it.date) }.getOrDefault(LocalDate.MIN)) }
         val paidInRange = snapshot.payments
             .filter { it.verified && inRange(runCatching { LocalDate.parse(it.date) }.getOrDefault(LocalDate.MIN)) }
             .sumOf { it.amount }
-        val otherIncome = snapshot.otherIncomes.filter { inRange(runCatching { LocalDate.parse(it.date) }.getOrDefault(LocalDate.MIN)) }.sumOf { it.amount }
+        val otherIncome = entries.filter { it.group != "MAX" && it.type == "INCOME" }.sumOf { it.amount }
 
         // Summary cards
         val cardW = (PAGE_W - MARGIN * 2 - 18f) / 2f
@@ -120,8 +119,8 @@ object ReportPdf {
             canvas.drawText(value, x + 14f, yy + 46f, paint)
         }
 
-        card(MARGIN, y, "Bank credits", Money.format(bankIncome), Color.rgb(16, 185, 129))
-        card(MARGIN + cardW + 18f, y, "Bank debits", Money.format(bankExpense), Color.rgb(239, 68, 68))
+        card(MARGIN, y, "Income received", Money.format(bankIncome), Color.rgb(16, 185, 129))
+        card(MARGIN + cardW + 18f, y, "Expenses", Money.format(bankExpense), Color.rgb(239, 68, 68))
         y += cardH + 12f
         card(MARGIN, y, "Max projects billed", Money.format(projects.sumOf { it.amount }), Color.rgb(245, 158, 11))
         card(MARGIN + cardW + 18f, y, "Other income", Money.format(otherIncome), Color.rgb(59, 130, 246))
@@ -132,7 +131,7 @@ object ReportPdf {
 
         // Monthly breakdown
         ensure(150f)
-        text("Monthly bank cash flow", 14f, Color.rgb(15, 23, 42), bold = true)
+        text("Monthly income and expense", 14f, Color.rgb(15, 23, 42), bold = true)
         y += 16f
         line(MARGIN, y, PAGE_W - MARGIN, y)
         y += 18f
@@ -145,12 +144,12 @@ object ReportPdf {
         line(MARGIN, y, PAGE_W - MARGIN, y)
         y += 16f
 
-        val months = (txns.map { dateOf(it.occurredAt).toString().take(7) } + projects.map { it.date.take(7) } + snapshot.otherIncomes.map { it.date.take(7) }).distinct().sortedDescending().take(8)
+        val months = (entries.map { it.date.take(7) } + projects.map { it.date.take(7) }).distinct().sortedDescending().take(8)
         val monthList = if (months.isEmpty()) listOf(LocalDate.now().toString().take(7)) else months
         monthList.forEach { mk ->
             ensure(22f)
-            val mi = txns.filter { dateOf(it.occurredAt).toString().startsWith(mk) && it.type == "INCOME" }.sumOf { it.amount }
-            val me = txns.filter { dateOf(it.occurredAt).toString().startsWith(mk) && it.type == "EXPENSE" }.sumOf { it.amount }
+            val mi = entries.filter { it.date.startsWith(mk) && it.type == "INCOME" }.sumOf { it.amount }
+            val me = entries.filter { it.date.startsWith(mk) && it.type == "EXPENSE" }.sumOf { it.amount }
             paint.textSize = 9.5f; paint.typeface = Typeface.DEFAULT; paint.color = Color.rgb(51, 65, 85)
             canvas.drawText(DateLabels.monthLabel(mk), MARGIN, y, paint)
             canvas.drawText(Money.format(mi), 220f, y, paint)
@@ -163,7 +162,7 @@ object ReportPdf {
         y += 18f
 
         // Expense categories
-        val expenseCats = txns.filter { it.type == "EXPENSE" }.groupBy { it.category.ifBlank { "Other" } }.mapValues { e -> e.value.sumOf { it.amount } }.toList().sortedByDescending { it.second }.take(8)
+        val expenseCats = entries.filter { it.type == "EXPENSE" }.groupBy { it.category.ifBlank { "Other" } }.mapValues { e -> e.value.sumOf { it.amount } }.toList().sortedByDescending { it.second }.take(8)
         if (expenseCats.isNotEmpty()) {
             ensure(120f)
             text("Expense categories", 14f, Color.rgb(15, 23, 42), bold = true)
@@ -203,35 +202,35 @@ object ReportPdf {
             y += 16f
         }
 
-        // Other income table
-        if (snapshot.otherIncomes.isNotEmpty()) {
-            val others = snapshot.otherIncomes.filter { inRange(runCatching { LocalDate.parse(it.date) }.getOrDefault(LocalDate.MIN)) }
-            if (others.isNotEmpty()) {
-                ensure(80f)
-                text("Other income", 14f, Color.rgb(15, 23, 42), bold = true)
+        // My other incomes and expenses
+        val myEntries = entries.filter { it.group != "MAX" }.sortedByDescending { it.date }
+        if (myEntries.isNotEmpty()) {
+            ensure(80f)
+            text("My incomes and expenses", 14f, Color.rgb(15, 23, 42), bold = true)
+            y += 16f
+            line(MARGIN, y, PAGE_W - MARGIN, y); y += 16f
+            tableHeader(canvas, paint, y, "DATE", "TITLE", "AMOUNT", "TYPE")
+            y += 15f
+            myEntries.take(40).forEach { e ->
+                ensure(24f)
+                paint.typeface = Typeface.DEFAULT; paint.textSize = 9f; paint.color = Color.rgb(51, 65, 85)
+                canvas.drawText(DateLabels.shortDate(e.date), MARGIN, y, paint)
+                canvas.drawText(e.title.take(30), 120f, y, paint)
+                val amt = Money.plain(e.amount)
+                canvas.drawText(amt, 390f - paint.measureText(amt), y, paint)
+                paint.color = if (e.type == "INCOME") Color.rgb(16, 185, 129) else Color.rgb(239, 68, 68)
+                canvas.drawText(if (e.type == "INCOME") "INCOME" else "EXPENSE", 440f, y, paint)
                 y += 16f
-                line(MARGIN, y, PAGE_W - MARGIN, y); y += 16f
-                tableHeader(canvas, paint, y, "DATE", "SOURCE", "AMOUNT", "DETAILS")
-                y += 15f
-                others.sortedByDescending { it.date }.forEach { o ->
-                    ensure(24f)
-                    paint.typeface = Typeface.DEFAULT; paint.textSize = 9f; paint.color = Color.rgb(51, 65, 85)
-                    canvas.drawText(DateLabels.shortDate(o.date), MARGIN, y, paint)
-                    canvas.drawText(o.source.take(24), 120f, y, paint)
-                    val amt = Money.plain(o.amount)
-                    canvas.drawText(amt, 390f - paint.measureText(amt), y, paint)
-                    canvas.drawText(o.description.take(24), 440f, y, paint)
-                    y += 16f
-                    line(MARGIN, y - 4f, PAGE_W - MARGIN, y - 4f)
-                }
+                line(MARGIN, y - 4f, PAGE_W - MARGIN, y - 4f)
             }
+            y += 16f
         }
 
         // Footer
         ensure(32f)
         y += 12f
         paint.textSize = 7.5f; paint.color = Color.rgb(148, 163, 184); paint.typeface = Typeface.DEFAULT
-        canvas.drawText("Personal bank details and other income stay on this device. Only Max project/payment status is shared with the agency app.", MARGIN, y, paint)
+        canvas.drawText("Personal incomes, expenses and bank messages stay on this device. Only Max project/payment status is shared with the agency app.", MARGIN, y, paint)
         canvas.drawText("Generated locally by Income Balance  •  Page $pageNumber", MARGIN, PAGE_H - 24f, paint)
 
         document.finishPage(page)
