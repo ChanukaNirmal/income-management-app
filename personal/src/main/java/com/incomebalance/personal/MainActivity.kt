@@ -128,10 +128,12 @@ fun PersonalApp(repo: PersonalRepository) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(Unit) {
-        if (!repo.snapshot().setupComplete) return@LaunchedEffect
-        repo.importPastProjects()
-        scope.launch(Dispatchers.IO) { repo.syncCloud() }
+    // Rebuild the books once, then hand the same figures to the agency app.
+    LaunchedEffect(snapshot.setupComplete) {
+        if (!snapshot.setupComplete) return@LaunchedEffect
+        if (repo.applyBaseline()) repo.importPastProjects()
+        if (!repo.baselinePublished()) repo.publishBaseline()
+        repo.syncCloud()
     }
 
     if (!snapshot.setupComplete) {

@@ -4,6 +4,7 @@ import android.content.Context
 import android.provider.Telephony
 import com.incomebalance.core.CloudStore
 import com.incomebalance.core.DateLabels
+import com.incomebalance.core.Money
 import com.incomebalance.core.Payment
 import com.incomebalance.core.Project
 import com.incomebalance.core.SOURCE_ME
@@ -49,14 +50,20 @@ class PersonalRepository private constructor(context: Context) {
     fun openingBalance(): Double = db.getSetting("initial_balance", "0").toDoubleOrNull() ?: 0.0
 
     fun completeSetup(balance: Double) {
+        db.setSetting("baseline_balance_amount", balance.toString())
         db.setSetting("initial_balance", balance.toString())
         db.setSetting("setup_complete", "1")
         db.setSetting("setup_at", System.currentTimeMillis().toString())
         bump()
     }
 
+    /**
+     * Changing the balance keeps the same figure the owner typed even after expenses, so the new
+     * figure is stored as the target and the opening balance is worked back from it.
+     */
     fun updateOpeningBalance(balance: Double) {
-        db.setSetting("initial_balance", balance.toString())
+        db.setSetting("baseline_balance_amount", balance.toString())
+        db.setSetting("initial_balance", (balance + currentExpenseTotal()).toString())
         bump()
     }
 
@@ -203,6 +210,25 @@ class PersonalRepository private constructor(context: Context) {
         bump()
     }
 
+    /**
+     * The same payment was once recorded three times because every tap added a new row. The owner
+     * confirmed a single Rs. 213,700 payment, so repeat copies of one amount are kept as one and
+     * the extras are deleted here and in the shared books the agency app reads.
+     */
+    private suspend fun dedupePayments(merged: List<Payment>) {
+        val duplicates = merged.filterNot { it.deleted }
+            .groupBy { it.amount }
+            .values
+            .flatMap { same -> if (same.size < 2) emptyList() else same.sortedBy { it.createdAt }.drop(1) }
+        if (duplicates.isEmpty()) return
+        val now = System.currentTimeMillis()
+        duplicates.forEach { db.upsertPayment(it.copy(deleted = true, updatedAt = now)) }
+        CloudStore.update { state ->
+            val ids = duplicates.map { it.id }.toSet()
+            state.copy(payments = state.payments.map { if (it.id in ids) it.copy(deleted = true, updatedAt = now) else it })
+        }
+    }
+
     suspend fun syncCloud(): Result<Unit> {
         _sync.value = _sync.value.copy(syncing = true, error = null)
         return try {
@@ -241,6 +267,7 @@ class PersonalRepository private constructor(context: Context) {
                 val local = db.getPayment(rp.id)
                 if (local == null || rp.updatedAt >= local.updatedAt) db.upsertPayment(rp)
             }
+            dedupePayments(merged.payments)
             db.pruneMaxLedger()
             val now = System.currentTimeMillis()
             db.setSetting("last_sync", now.toString())
@@ -410,6 +437,67 @@ class PersonalRepository private constructor(context: Context) {
         return imported
     }
 
+    /**
+     * One-time rebuild of the books from the owner spreadsheet.
+     *
+     * Every previous transaction is cleared so the figures are exactly the ones on the spreadsheet:
+     * Rs. 213,700 paid by Max Advertising and Rs. 57,800 still owed out of Rs. 271,500 billed.
+     * Max money is not one of my incomes, so the opening balance is what makes the bank balance
+     * read Rs. 9,612.26 once my own expenses are taken away, and keeps reading the same figure
+     * after each expense is confirmed.
+     */
+    fun applyBaseline(): Boolean {
+        if (db.getSetting(BASELINE_KEY, "0") == "1") return false
+        db.clearLedger()
+        db.setSetting("baseline_balance_amount", BASELINE_BALANCE.toString())
+        db.wipeProjects()
+        db.wipePayments()
+        db.setSetting("imported_projects", "0")
+        importPastProjects()
+        // Written after the import so the balance is exactly the figure the owner confirmed.
+        db.setSetting("initial_balance", baselineOpening().toString())
+        db.setSetting("baseline_applied_at", System.currentTimeMillis().toString())
+        db.setSetting(BASELINE_KEY, "1")
+        bump()
+        return true
+    }
+
+    /** True until the rebuilt books have replaced the copy the agency app reads. */
+    fun baselinePublished(): Boolean = db.getSetting("baseline_published", "0") == "1"
+
+    /**
+     * Replaces the shared Max books with the rebuilt ones, so the agency app shows exactly the
+     * same projects and payments instead of keeping whatever it had before.
+     */
+    suspend fun publishBaseline(): Result<Unit> {
+        return try {
+            // Repeat copies of one payment go first, otherwise a copy that is only in the cloud
+            // would come back on the next sync and refill the books with deleted rows.
+            dedupePayments(CloudStore.fetch().payments)
+            val projects = db.getProjects().filterNot { it.deleted }
+            val payments = CloudStore.fetch().payments.filterNot { it.deleted }
+            CloudStore.update { it.copy(projects = projects, payments = payments) }
+            val now = System.currentTimeMillis()
+            db.setSetting("last_sync", now.toString())
+            db.setSetting("baseline_published", "1")
+            _sync.value = SyncStatus(syncing = false, error = null, lastSyncAt = now)
+            bump()
+            Result.success(Unit)
+        } catch (e: Exception) {
+            _sync.value = SyncStatus(syncing = false, error = e.message ?: "Sync failed")
+            Result.failure(e)
+        }
+    }
+
+    /** The bank balance now that nothing else moves it: Max money minus what I already spent. */
+    fun baselineOpening(): Double {
+        val saved = db.getSetting("baseline_balance_amount", "").toDoubleOrNull() ?: BASELINE_BALANCE
+        return saved + currentExpenseTotal()
+    }
+
+    private fun currentExpenseTotal(): Double =
+        db.getLedger().filter { it.type == "EXPENSE" && it.confirmed }.sumOf { it.amount }
+
     /** Past Max projects from the owner spreadsheet, plus the payments already received. */
     fun importPastProjects(): Int {
         if (db.getSetting("imported_projects", "0") == "1") return 0
@@ -444,27 +532,9 @@ class PersonalRepository private constructor(context: Context) {
                 updatedAt = now,
                 createdAt = now
             )
+            // Money received in past years is already inside the bank balance the owner confirmed,
+            // so it is recorded as a Payment only. A new payment still adds a ledger income.
             db.upsertPayment(historical)
-            if (db.getLedgerItemForPayment(HISTORY_PAYMENT_ID) == null) {
-                db.upsertLedgerItem(
-                    LedgerItem(
-                        id = UUID.randomUUID().toString(),
-                        type = "INCOME",
-                        group = GROUP_MAX,
-                        date = historical.date,
-                        title = "Max Advertising • " + historical.note,
-                        category = GROUP_MAX,
-                        note = historical.note,
-                        amount = paidTotal,
-                        confirmed = true,
-                        bank = "Max Advertising",
-                        confirmedAt = now,
-                        createdAt = now,
-                        updatedAt = now,
-                        paymentId = HISTORY_PAYMENT_ID
-                    )
-                )
-            }
         }
         db.setSetting("imported_projects", "1")
         bump()
@@ -477,6 +547,10 @@ class PersonalRepository private constructor(context: Context) {
         private const val DAY_MS = 86_400_000L
         private const val IMPORT_BASE = 1_600_000_000_000L
         private const val HISTORY_PAYMENT_ID = "pay_spreadsheet_history"
+        private const val BASELINE_KEY = "baseline_2026_12"
+        /** The bank balance the owner confirmed for the rebuilt books. */
+        private const val BASELINE_BALANCE = 9_612.26
+
         @Volatile private var instance: PersonalRepository? = null
         fun get(context: Context): PersonalRepository = instance ?: synchronized(this) {
             instance ?: PersonalRepository(context).also { instance = it }

@@ -17,6 +17,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Star
@@ -71,6 +73,8 @@ fun AgencyApp(repo: AgencyRepository) {
     val snackbar = remember { SnackbarHostState() }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var showPay by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<Payment?>(null) }
+    var deleting by remember { mutableStateOf<Payment?>(null) }
     val alerts by repo.alerts.collectAsState()
     var notesEnabled by remember { mutableStateOf(ProjectNotifier.canPost(context)) }
     val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -193,7 +197,12 @@ fun AgencyApp(repo: AgencyRepository) {
                         onSeeProjects = { tab = 1 }
                     )
                     1 -> ProjectsScreen(state)
-                    else -> PaymentsScreen(state, onRecordPayment = { showPay = true })
+                    else -> PaymentsScreen(
+                        state = state,
+                        onRecordPayment = { showPay = true },
+                        onEditPayment = { editing = it },
+                        onDeletePayment = { deleting = it }
+                    )
                 }
             }
         }
@@ -209,6 +218,34 @@ fun AgencyApp(repo: AgencyRepository) {
                     val result = repo.recordPayment(amount, note)
                     if (result.isSuccess) snackbar.showSnackbar("ගෙවීම සටහන් විය. Partner තහවුරු කළ පසු ගෙවිය යුතු මුදල යාවත්කාලීන වේ.")
                     else snackbar.showSnackbar(result.exceptionOrNull()?.message ?: "Failed")
+                }
+            }
+        )
+    }
+
+    editing?.let { payment ->
+        EditPaymentDialog(
+            payment = payment,
+            onDismiss = { editing = null },
+            onSave = { amount, note ->
+                editing = null
+                scope.launch {
+                    val res = repo.updatePayment(payment.id, amount, note)
+                    if (res.isFailure) snackbar.showSnackbar(res.exceptionOrNull()?.message ?: "වෙනස් කිරීම අසාර්ථක විය")
+                }
+            }
+        )
+    }
+
+    deleting?.let { payment ->
+        DeletePaymentDialog(
+            payment = payment,
+            onDismiss = { deleting = null },
+            onConfirm = {
+                deleting = null
+                scope.launch {
+                    val res = repo.deletePayment(payment.id)
+                    if (res.isFailure) snackbar.showSnackbar(res.exceptionOrNull()?.message ?: "ඉවත් කිරීම අසාර්ථක විය")
                 }
             }
         )
@@ -378,7 +415,12 @@ private fun ProjectsScreen(state: AgencyState) {
 }
 
 @Composable
-private fun PaymentsScreen(state: AgencyState, onRecordPayment: () -> Unit) {
+private fun PaymentsScreen(
+    state: AgencyState,
+    onRecordPayment: () -> Unit,
+    onEditPayment: (Payment) -> Unit,
+    onDeletePayment: (Payment) -> Unit
+) {
     val cloud = state.cloud
     val payments = cloud.livePayments.sortedByDescending { it.date }
     LazyColumn(
@@ -409,7 +451,9 @@ private fun PaymentsScreen(state: AgencyState, onRecordPayment: () -> Unit) {
                 }
             }
         } else {
-            items(payments, key = { it.id }) { payment -> PaymentRow(payment) }
+items(payments, key = { it.id }) { payment ->
+                PaymentRow(payment, onEdit = { onEditPayment(payment) }, onDelete = { onDeletePayment(payment) })
+            }
         }
         item {
             Text("මේ app එකේ partner ගේ පෞද්ගලික බැංකු දත්ත නොමැත.", style = MaterialTheme.typography.labelSmall, color = Color(0xFF9CA3AF), modifier = Modifier.padding(vertical = 8.dp))
@@ -418,7 +462,7 @@ private fun PaymentsScreen(state: AgencyState, onRecordPayment: () -> Unit) {
 }
 
 @Composable
-private fun PaymentRow(payment: Payment) {
+private fun PaymentRow(payment: Payment, onEdit: () -> Unit, onDelete: () -> Unit) {
     Surface(color = Color.White, shape = RoundedCornerShape(16.dp), border = BorderStroke(1.dp, AgencyBorder)) {
         Row(Modifier.padding(13.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -432,6 +476,15 @@ private fun PaymentRow(payment: Payment) {
                 Text(Money.format(payment.amount), style = MaterialTheme.typography.titleMedium, color = AgencyInk)
                 Spacer(Modifier.height(4.dp))
                 StatusPill(payment.verified)
+                Spacer(Modifier.height(2.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    IconButton(onClick = onEdit, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Filled.Edit, "Edit", tint = Purple, modifier = Modifier.size(16.dp))
+                    }
+                    IconButton(onClick = onDelete, modifier = Modifier.size(30.dp)) {
+                        Icon(Icons.Filled.Delete, "Delete", tint = Color(0xFFB91C1C), modifier = Modifier.size(16.dp))
+                    }
+                }
             }
         }
     }
@@ -511,6 +564,63 @@ private fun PayDialog(due: Double, onDismiss: () -> Unit, onConfirm: (Double, St
                 if (value == null || value <= 0.0) error = "වලංගු මුදලක් ඇතුළත් කරන්න"
                 else onConfirm(value, note.trim())
             }, colors = ButtonDefaults.buttonColors(containerColor = Purple)) { Text("සටහන් කරන්න") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("අවලංගු") } }
+    )
+}
+
+@Composable
+private fun EditPaymentDialog(payment: Payment, onDismiss: () -> Unit, onSave: (Double, String) -> Unit) {
+    var amount by rememberSaveable { mutableStateOf(Money.plain(payment.amount)) }
+    var note by rememberSaveable { mutableStateOf(payment.note) }
+    var error by rememberSaveable { mutableStateOf<String?>(null) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("ගෙවීම වෙනස් කරන්න", fontWeight = FontWeight.Bold) },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = amount,
+                    onValueChange = { amount = it.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' } },
+                    label = { Text("මුදල (Rs.)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("සටහන") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                Spacer(Modifier.height(8.dp))
+                Text("තහවුරු කළ ගෙවීමක මුදල වෙනස් කළොත් partner නැවත තහවුරු කරන තුරු ගෙවිය යුතු මුදලට එකතු වේ.", style = MaterialTheme.typography.labelSmall, color = AgencyMuted)
+                if (error != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(error!!, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = {
+                val value = amount.replace(",", "").toDoubleOrNull()
+                if (value == null || value <= 0.0) error = "වලංගු මුදලක් ඇතුළත් කරන්න"
+                else onSave(value, note.trim())
+            }, colors = ButtonDefaults.buttonColors(containerColor = Purple)) { Text("සුරකින්න") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("අවලංගු") } }
+    )
+}
+
+@Composable
+private fun DeletePaymentDialog(payment: Payment, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("ගෙවීම ඉවත් කරන්නද?", fontWeight = FontWeight.Bold) },
+        text = {
+            Text(
+                Money.format(payment.amount) + " ගෙවීම ඉවත් කළොත් partner app එකෙත් ඉවත් වේ.",
+                style = MaterialTheme.typography.bodyMedium
+            )
+        },
+        confirmButton = {
+            Button(onClick = onConfirm, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB91C1C))) { Text("ඉවත් කරන්න") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("අවලංගු") } }
     )

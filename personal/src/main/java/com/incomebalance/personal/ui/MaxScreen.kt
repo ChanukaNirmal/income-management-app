@@ -56,8 +56,8 @@ fun MaxScreen(
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 MetricTile("මුළු ඇණවුම්", Money.format(snapshot.billed), Amber, Modifier.weight(1f), dot = true)
-                MetricTile("ලැබුණා", Money.format(snapshot.paid), IncomeGreen, Modifier.weight(1f), dot = true)
-                MetricTile("ඉතිරි", Money.format(snapshot.due), WarnAmber, Modifier.weight(1f), dot = true)
+                MetricTile("ගෙවා ඇති මුදල", Money.format(snapshot.paid), IncomeGreen, Modifier.weight(1f), dot = true)
+                MetricTile("ගෙවිය යුතු මුදල", Money.format(snapshot.due), WarnAmber, Modifier.weight(1f), dot = true)
             }
         }
 

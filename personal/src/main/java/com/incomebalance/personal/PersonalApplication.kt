@@ -6,7 +6,7 @@ import com.incomebalance.personal.data.PersonalRepository
 class PersonalApplication : Application() {
     override fun onCreate() {
         super.onCreate()
-        val repo = PersonalRepository.get(this)
-        repo.importPastProjects()
+        // The books are rebuilt from the owner spreadsheet on first launch by MainActivity.
+        PersonalRepository.get(this)
     }
 }

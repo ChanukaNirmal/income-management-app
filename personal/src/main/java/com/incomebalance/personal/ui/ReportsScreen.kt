@@ -58,7 +58,10 @@ fun ReportsScreen(snapshot: PersonalSnapshot) {
         .filter { it.confirmed && inRange(runCatching { LocalDate.parse(it.date) }.getOrDefault(LocalDate.MIN)) }
     val bankIncome = entries.filter { it.type == "INCOME" }.sumOf { it.amount }
     val bankExpense = entries.filter { it.type == "EXPENSE" }.sumOf { it.amount }
-    val maxIncome = entries.filter { it.group == "MAX" }.sumOf { it.amount }
+    // Max money lives in the payments, not in my ledger: it never moves my bank balance twice.
+    val maxIncome = snapshot.payments
+        .filter { it.verified && inRange(runCatching { LocalDate.parse(it.date) }.getOrDefault(LocalDate.MIN)) }
+        .sumOf { it.amount }
     val otherIncome = entries.filter { it.group != "MAX" && it.type == "INCOME" }.sumOf { it.amount }
     val cats = entries.filter { it.type == "EXPENSE" }.groupBy { it.category.ifBlank { "වෙනත්" } }.mapValues { e -> e.value.sumOf { it.amount } }.toList().sortedByDescending { it.second }.take(6)
     val maxCat = cats.maxOfOrNull { it.second } ?: 1.0

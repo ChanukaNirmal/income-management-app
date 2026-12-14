@@ -142,6 +142,23 @@ class PersonalDb(context: Context) : SQLiteOpenHelper(context.applicationContext
     }
 
     /** The proposal that a bank SMS created, used so a verified payment never doubles up. */
+    /** Drops every manual and confirmed entry, used when the books are rebuilt from scratch. */
+    fun clearLedger() {
+        writableDatabase.delete("ledger", null, null)
+    }
+
+    fun clearBankMessages() {
+        writableDatabase.delete("bank_messages", null, null)
+    }
+
+    fun wipeProjects() {
+        writableDatabase.delete("projects", null, null)
+    }
+
+    fun wipePayments() {
+        writableDatabase.delete("payments", null, null)
+    }
+
     fun getLedgerItemForSms(smsId: String): LedgerItem? {
         readableDatabase.query("ledger", null, "sms_id=?", arrayOf(smsId), null, null, null).use { c ->
             return if (c.moveToFirst()) c.toLedgerItem() else null

@@ -78,11 +78,16 @@ class AgencyRepository private constructor(context: Context) {
         }
     }
 
-    /** Projects the owner has never been told about. The very first sync only records what exists. */
+    /**
+     * Projects the owner has never been told about. The very first sync only records what exists,
+     * and so does a whole rebuilt set of books, which must not arrive as a burst of alerts.
+     */
     fun newProjects(cloud: CloudState): List<NewProjectAlert> {
         val seen = seenIds()
         if (isFirstSync()) return emptyList()
-        return cloud.liveProjects.filter { it.id !in seen }.map { NewProjectAlert(it.id, it.description, it.amount, it.date) }
+        val unseen = cloud.liveProjects.filter { it.id !in seen }
+        if (unseen.size > RESEED_THRESHOLD) return emptyList()
+        return unseen.map { NewProjectAlert(it.id, it.description, it.amount, it.date) }
     }
 
     private fun notifyNewProjects(cloud: CloudState): List<NewProjectAlert> {
@@ -97,16 +102,57 @@ class AgencyRepository private constructor(context: Context) {
 
     fun clearAlerts() { _alerts.value = emptyList() }
 
+
+    /**
+     * Owner edits a payment he recorded. The partner app sees the new amount or note on its next
+     * sync and asks for confirmation again, so a changed figure is never silently trusted.
+     */
+    suspend fun updatePayment(id: String, amount: Double, note: String): Result<Unit> {
+        if (amount <= 0.0) return Result.failure(IllegalArgumentException("Invalid amount"))
+        return changePayments(id) { payment ->
+            if (payment.verified) payment
+            else payment.copy(amount = amount, note = note.ifBlank { payment.note }, updatedAt = System.currentTimeMillis())
+        }
+    }
+
+    /** Removing a payment in this app also removes it in the partner app, which follows the cloud. */
+    suspend fun deletePayment(id: String): Result<Unit> = changePayments(id) { payment ->
+        payment.copy(deleted = true, updatedAt = System.currentTimeMillis())
+    }
+
+    private suspend fun changePayments(id: String, change: (Payment) -> Payment): Result<Unit> {
+        _state.value = _state.value.copy(loading = true, error = null)
+        return try {
+            val cloud = CloudStore.update { state ->
+                state.copy(payments = state.payments.map { if (it.id == id) change(it) else it })
+            }
+            cache(cloud)
+            _state.value = AgencyState(cloud = cloud, loading = false, error = null, lastSyncAt = System.currentTimeMillis())
+            Result.success(Unit)
+        } catch (e: Exception) {
+            _state.value = _state.value.copy(loading = false, error = e.message ?: "Payment update failed")
+            Result.failure(e)
+        }
+    }
     /** Owner records a lump sum he paid; the personal app verifies it against the bank SMS. */
     suspend fun recordPayment(amount: Double, note: String): Result<Unit> {
         if (amount <= 0.0) return Result.failure(IllegalArgumentException("Invalid amount"))
+        val today = DateLabels.today()
+        // The same amount on the same day is a repeat tap, not a second payment.
+        if (_state.value.cloud.livePayments.any { it.date == today && kotlin.math.abs(it.amount - amount) < 0.01 }) {
+            return Result.success(Unit)
+        }
         _state.value = _state.value.copy(loading = true, error = null)
         return try {
             val cloud = CloudStore.update { state ->
                 val now = System.currentTimeMillis()
+                // The cloud may already hold it even when the cached copy did not show it.
+                if (state.livePayments.any { it.date == today && kotlin.math.abs(it.amount - amount) < 0.01 }) {
+                    return@update state
+                }
                 val payment = Payment(
                     id = "pay_owner_" + now + "_" + UUID.randomUUID().toString().take(6),
-                    date = DateLabels.today(),
+                    date = today,
                     amount = amount,
                     note = note.ifBlank { "Max Advertising ගෙවීම" },
                     verified = false,
@@ -126,6 +172,9 @@ class AgencyRepository private constructor(context: Context) {
     }
 
     companion object {
+        /** More unseen projects than this means the books were rebuilt, not a new job. */
+        private const val RESEED_THRESHOLD = 20
+
         @Volatile private var instance: AgencyRepository? = null
         fun get(context: Context): AgencyRepository = instance ?: synchronized(this) {
             instance ?: AgencyRepository(context).also { instance = it }
