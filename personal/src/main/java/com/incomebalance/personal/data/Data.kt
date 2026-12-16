@@ -64,6 +64,8 @@ data class PersonalSnapshot(
     val due: Double get() = billed - paid
 
     // ---- My entries ----
+    /** Incomes and expenses the phone read from a bank SMS; they never wait for confirmation. */
+    val autoEntries: List<LedgerItem> get() = ledger.filter { it.smsId != null }
     val myIncomes: List<LedgerItem> get() = ledger.filter { it.group == GROUP_OTHER && it.type == "INCOME" }
     val expenses: List<LedgerItem> get() = ledger.filter { it.type == "EXPENSE" }
     val confirmedIncomes: List<LedgerItem> get() = ledger.filter { it.type == "INCOME" && it.confirmed }
@@ -73,7 +75,10 @@ data class PersonalSnapshot(
     val confirmedIncome: Double get() = confirmedIncomes.sumOf { it.amount }
     val confirmedExpense: Double get() = confirmedExpenses.sumOf { it.amount }
 
-    /** Only confirmed incomes add and only confirmed expenses subtract. */
+    /**
+     * The opening balance is the bank balance I confirmed, so it already holds every SMS the phone
+     * read before that moment. Only what happened afterwards moves it: later SMS and my own entries.
+     */
     val bankBalance: Double get() = initialBalance + confirmedIncome - confirmedExpense
 
     fun ofMonth(monthKey: String): List<LedgerItem> = ledger.filter { it.date.take(7) == monthKey }

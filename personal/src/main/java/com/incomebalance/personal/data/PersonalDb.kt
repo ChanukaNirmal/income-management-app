@@ -212,6 +212,22 @@ class PersonalDb(context: Context) : SQLiteOpenHelper(context.applicationContext
         writableDatabase.execSQL("UPDATE bank_messages SET matched_payment_id=? WHERE id=?", arrayOf(paymentId, messageId))
     }
 
+    fun deleteBankMessage(id: String) {
+        writableDatabase.delete("bank_messages", "id=?", arrayOf(id))
+    }
+
+    /** Drops every entry that a bank SMS produced, keeping my own rows. */
+    fun clearSmsLedger() {
+        writableDatabase.delete("ledger", "sms_id IS NOT NULL", null)
+    }    /** Every ledger row a bank SMS produced. */
+    fun getLedgerItemsForSms(smsId: String): List<LedgerItem> {
+        readableDatabase.query("ledger", null, "sms_id=?", arrayOf(smsId), null, null, null).use { c ->
+            val out = ArrayList<LedgerItem>(c.count)
+            while (c.moveToNext()) out.add(c.toLedgerItem())
+            return out
+        }
+    }
+
     // ---------------------------------------------------------------- projects
 
     fun upsertProject(p: Project) {
@@ -270,6 +286,10 @@ class PersonalDb(context: Context) : SQLiteOpenHelper(context.applicationContext
         readableDatabase.query("payments", null, "id=?", arrayOf(id), null, null, null).use { c ->
             return if (c.moveToFirst()) c.toPayment() else null
         }
+    }
+
+    fun deletePayment(id: String) {
+        writableDatabase.delete("payments", "id=?", arrayOf(id))
     }
 
     // ---------------------------------------------------------------- cursors

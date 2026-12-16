@@ -283,9 +283,49 @@ class PersonalRepository private constructor(context: Context) {
 
     // ================================================================ bank SMS
 
+    /** sms කියවා ස්වයංක්‍රීයව ඇතුළත් කිරීම. On by default: the owner asked for it. */
+    fun autoSmsEnabled(): Boolean = db.getSetting(AUTO_SMS_KEY, "1") == "1"
+
+    fun setAutoSms(enabled: Boolean) {
+        db.setSetting(AUTO_SMS_KEY, if (enabled) "1" else "0")
+        bump()
+    }
+
+    /** Undo an automatically created entry (its matched payment, ledger row and bank message). */
+    fun removeAutoSms(smsId: String) {
+        val msg = db.getBankMessage(smsId)
+        msg?.matchedPaymentId?.let { db.deletePayment(it) }
+        db.deleteLedgerItemsForSms(smsId)
+        db.deleteBankMessage(smsId)
+        bump()
+    }
+
     /**
-     * Stores bank SMS so the phone has a record, but nothing moves the bank balance on its own:
-     * a bank credit or debit becomes a proposal that I confirm.
+     * Every SMS the phone already had was part of the balance I confirmed, so the first scan only
+     * records them as a log. This returns true once, and until the seeding scan is finished no
+     * message is filed as an entry.
+     */
+    fun seedSmsBaseline(): Boolean {
+        if (db.getSetting(SMS_SEED_KEY, "0") == "1") return false
+        db.setSetting(SMS_SEED_KEY, "seeding")
+        bump()
+        return true
+    }
+
+    private fun seedingSms(): Boolean = db.getSetting(SMS_SEED_KEY, "0") == "seeding"
+
+    /** Called right after the seeding scan: past messages stay a log, not ledger entries. */
+    fun clearSmsEntries() {
+        db.clearSmsLedger()
+        db.setSetting(SMS_SEED_KEY, "1")
+        bump()
+    }
+
+    /**
+     * A bank SMS becomes an income or an expense the moment it arrives, with no confirmation:
+     * "credited" adds to my incomes, "debited" adds to my expenses, and the amount is read from
+     * the message. The only exception is a credit that belongs to a Max payment the owner already
+     * recorded, which would otherwise be counted twice.
      */
     fun processSms(sender: String, body: String, receivedAt: Long, stableId: String): Boolean {
         val parsed = SmsParser.parse(sender, body)
@@ -305,6 +345,10 @@ class PersonalRepository private constructor(context: Context) {
             matchedPaymentId = null
         )
         if (!db.insertBankMessage(msg)) return false
+        if (!autoSmsEnabled() || seedingSms()) {
+            bump()
+            return true
+        }
         if (db.getSetting("setup_complete", "0") != "1") {
             bump()
             return true
@@ -329,13 +373,15 @@ class PersonalRepository private constructor(context: Context) {
                     type = parsedType.name,
                     group = GROUP_OTHER,
                     date = DateLabels.isoDate(receivedAt),
-                    title = if (isIncome) "${parsed.bank} • බැංකුවට ලැබීම" else "${parsed.bank} • බැංකුවෙන් ගෙවීම",
-                    category = if (isIncome) "බැංකු ලැබීම" else "බැංකු ගෙවීම",
-                    note = "SMS එකෙන් යෝජනා කළා. තහවුරු කළ පසු ශේෂයට එකතු වේ.",
+                    title = parsed.description?.ifBlank { null }
+                        ?: if (isIncome) "${parsed.bank} • බැංකුවට ලැබීම" else "${parsed.bank} • බැංකුවෙන් ගෙවීම",
+                    category = parsed.description?.ifBlank { null }
+                        ?: if (isIncome) "බැංකු ලැබීම" else "බැංකු ගෙවීම",
+                    note = "",
                     amount = parsedAmount,
-                    confirmed = false,
+                    confirmed = true,
                     bank = parsed.bank,
-                    confirmedAt = 0L,
+                    confirmedAt = now,
                     createdAt = now,
                     updatedAt = now,
                     smsId = stableId
@@ -344,6 +390,16 @@ class PersonalRepository private constructor(context: Context) {
         }
         bump()
         return true
+    }
+
+    /** The income or expense a bank SMS just created, for the notification. */
+    fun autoEntryFor(smsId: String): LedgerItem? = db.getLedgerItemForSms(smsId)
+
+    /** The Max payment a bank credit belongs to, when the SMS was filed against it. */
+    fun matchedPaymentFor(smsId: String): Payment? {
+        val message = db.getBankMessage(smsId) ?: return null
+        val id = message.matchedPaymentId ?: return null
+        return db.getPayment(id)?.takeIf { !it.deleted }
     }
 
     /** A payment the owner recorded that matches this bank credit, if one is waiting. */
@@ -414,15 +470,18 @@ class PersonalRepository private constructor(context: Context) {
         }
     }
 
-    fun scanInbox(days: Int = 30): Int {
-        val setupAt = db.getSetting("setup_at", "0").toLongOrNull() ?: 0L
-        val since = maxOf(setupAt, System.currentTimeMillis() - days * DAY_MS)
-        var imported = 0
+    /**
+     * Reads the bank SMS already on the phone and returns the entries it filed, newest first.
+     * Messages already filed are skipped by their provider id, so nothing is ever counted twice.
+     */
+    fun scanInbox(days: Int = 30): List<LedgerItem> {
+        val floor = System.currentTimeMillis() - days * DAY_MS
+        val filed = ArrayList<LedgerItem>()
         appContext.contentResolver.query(
             Telephony.Sms.Inbox.CONTENT_URI,
             arrayOf("_id", "address", "body", "date"),
             "date>?",
-            arrayOf(since.toString()),
+            arrayOf(floor.toString()),
             "date DESC"
         )?.use { c ->
             while (c.moveToNext()) {
@@ -430,11 +489,14 @@ class PersonalRepository private constructor(context: Context) {
                 val sender = c.getString(1) ?: "Bank"
                 val body = c.getString(2) ?: ""
                 val date = c.getLong(3)
-                if (processSms(sender, body, date, "provider_$id")) imported++
-                if (imported >= 200) break
+                val smsId = "provider_$id"
+                if (processSms(sender, body, date, smsId)) {
+                    db.getLedgerItemForSms(smsId)?.let { filed.add(it) }
+                }
+                if (filed.size >= 200) break
             }
         }
-        return imported
+        return filed
     }
 
     /**
@@ -548,6 +610,8 @@ class PersonalRepository private constructor(context: Context) {
         private const val IMPORT_BASE = 1_600_000_000_000L
         private const val HISTORY_PAYMENT_ID = "pay_spreadsheet_history"
         private const val BASELINE_KEY = "baseline_2026_12"
+        private const val AUTO_SMS_KEY = "auto_sms_enabled"
+        private const val SMS_SEED_KEY = "sms_baseline_seeded"
         /** The bank balance the owner confirmed for the rebuilt books. */
         private const val BASELINE_BALANCE = 9_612.26
 

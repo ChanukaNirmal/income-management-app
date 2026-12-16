@@ -68,6 +68,66 @@ class SmsParserTest {
         assertNotNull(sms.amount)
     }
 
+    // ---- Sampath TXN, the format the owner's phone actually receives ----
+
+    @Test
+    fun sampathCreditForAMonthIsIncome() {
+        val sms = SmsParser.parse(
+            "SAMPATH TXN",
+            "LKR 5,700.00 credited to AC **6620 for october\n" +
+                "14/12/2026 09:33:32\n" +
+                "To Inq Call 0112303050\n" +
+                "Get protected -Do not Share OTP"
+        )
+        assertTrue(sms.isBank)
+        assertEquals(TransactionType.INCOME, sms.type)
+        assertEquals(5700.0, sms.amount ?: 0.0, 0.001)
+        assertEquals("Sampath Bank", sms.bank)
+        assertEquals("සඳහා october", sms.description)
+    }
+
+    @Test
+    fun sampathCreditForAnAppIsIncome() {
+        val sms = SmsParser.parse(
+            "SAMPATH TXN",
+            "LKR 3,500.00 credited to AC **6620 for App\n13/12/2026 20:59:44\nTo Inq Call 0112303050\nGet protected -Do not Share OTP"
+        )
+        assertEquals(TransactionType.INCOME, sms.type)
+        assertEquals(3500.0, sms.amount ?: 0.0, 0.001)
+        assertEquals("සඳහා App", sms.description)
+    }
+
+    @Test
+    fun sampathAtmWithdrawalIsExpense() {
+        val sms = SmsParser.parse(
+            "SAMPATH TXN",
+            "LKR 2,030.00 debited from AC **6620 via ATM at ICBS CASH SET\n" +
+                "15/12/2026 13:33:50\nTo Inq Call 0112303050\nGet protected -Do not Share OTP"
+        )
+        assertEquals(TransactionType.EXPENSE, sms.type)
+        assertEquals(2030.0, sms.amount ?: 0.0, 0.001)
+        assertEquals("ICBS CASH SET හි", sms.description)
+    }
+
+    @Test
+    fun sampathPosPaymentNamesTheShop() {
+        val sms = SmsParser.parse(
+            "SAMPATH TXN",
+            "LKR 1,100.00 debited from AC **6620 via POS at HUTCHISON TELECOM LANKA 76131020\n" +
+                "13/12/2026 20:58:22\nTo Inq Call 0112303050\nGet protected -Do not Share OTP"
+        )
+        assertEquals(TransactionType.EXPENSE, sms.type)
+        assertEquals(1100.0, sms.amount ?: 0.0, 0.001)
+        assertTrue((sms.description ?: "").contains("HUTCHISON"))
+    }
+
+    @Test
+    fun sampathOtpIsStillIgnored() {
+        val sms = SmsParser.parse("SAMPATH TXN", "Your OTP is 123456 for LKR 500.00 payment. Do not share.")
+        assertFalse(sms.isBank)
+        assertEquals(null, sms.type)
+    }
+
     @Test
     fun parsesMaskedSenderUsingBankingKeywords() {
         val sms = SmsParser.parse(

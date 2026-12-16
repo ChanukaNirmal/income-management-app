@@ -2,6 +2,7 @@ package com.incomebalance.personal
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -98,6 +99,8 @@ fun PersonalApp(repo: PersonalRepository) {
     }
     // permissionRefresh forces re-evaluation after the user answers the permission dialog.
     val smsGranted = remember(permissionRefresh) { hasSms() }
+    val canNotify = remember(permissionRefresh) { SmsNotifier.canPost(context) }
+    val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { permissionRefresh++ }
 
     fun toast(message: String) {
         scope.launch { snackbar.showSnackbar(message) }
@@ -109,29 +112,64 @@ fun PersonalApp(repo: PersonalRepository) {
             scope.launch(Dispatchers.IO) {
                 val imported = repo.scanInbox()
                 withContext(Dispatchers.Main) {
-                    toast(if (imported > 0) "බැංකු SMS " + imported + "ක් හමු විය" else "අලුත් බැංකු SMS නැත")
+                    toast(
+                        when {
+                            imported.isEmpty() -> "අලුත් බැංකු SMS නැත"
+                            repo.autoSmsEnabled() -> "බැංකු SMS " + imported.size + "ක් ඇතුළත් විය"
+                            else -> "බැංකු SMS " + imported.size + "ක් හමු විය"
+                        }
+                    )
                 }
             }
         }
     }
 
-    // A new bank SMS arrives while the app is open: store it as a waiting proposal.
+    // A new bank SMS arrives while the app is open: it is filed as an income or expense at once.
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 permissionRefresh++
-                if (hasSms()) scope.launch(Dispatchers.IO) { repo.scanInbox(days = 1) }
+                if (hasSms()) scope.launch(Dispatchers.IO) {
+                    // Only the newest messages: older ones were handled when they arrived.
+                    val imported = repo.scanInbox(days = 1)
+                    if (imported.isNotEmpty()) withContext(Dispatchers.Main) {
+                        // Announce the newest one, since the app may have been closed when it arrived.
+                        SmsNotifier.notifyEntry(context, imported.first())
+                        toast(
+                            if (repo.autoSmsEnabled()) imported.size.toString() + "ක් ස්වයංක්‍රීයව ඇතුළත් විය"
+                            else "බැංකු SMS " + imported.size + "ක් හමු විය"
+                        )
+                    }
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    // The permission is asked once; without it no bank SMS can be read or announced.
+    LaunchedEffect(snapshot.setupComplete) {
+        if (!snapshot.setupComplete) return@LaunchedEffect
+        if (!hasSms()) smsLauncher.launch(smsPermissions)
+        else if (!SmsNotifier.canPost(context) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
     // Rebuild the books once, then hand the same figures to the agency app.
     LaunchedEffect(snapshot.setupComplete) {
         if (!snapshot.setupComplete) return@LaunchedEffect
-        if (repo.applyBaseline()) repo.importPastProjects()
+        if (repo.applyBaseline()) {
+            repo.importPastProjects()
+        }
+        // Old SMS belong to the balance I already confirmed: they are kept as a log, not as entries.
+        if (repo.seedSmsBaseline()) {
+            scope.launch(Dispatchers.IO) {
+                repo.scanInbox(days = 365)
+                repo.clearSmsEntries()
+            }
+        }
         if (!repo.baselinePublished()) repo.publishBaseline()
         repo.syncCloud()
     }
@@ -365,14 +403,37 @@ fun PersonalApp(repo: PersonalRepository) {
             snapshot = snapshot,
             sync = sync,
             hasSmsPermission = smsGranted,
+            autoSms = repo.autoSmsEnabled(),
+            canNotify = canNotify,
             onDismiss = { sheet = null },
             onSaveOpeningBalance = { repo.updateOpeningBalance(it); toast("ආරම්භක ශේෂය යාවත්කාලීන විය") },
+            onToggleAutoSms = { enabled ->
+                repo.setAutoSms(enabled)
+                when {
+                    enabled && !smsGranted -> smsLauncher.launch(smsPermissions)
+                    enabled && !canNotify && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
+                        notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    else -> toast(if (enabled) "ස්වයංක්‍රීය SMS ඇතුළත් කිරීම සක්‍රීය විය" else "ස්වයංක්‍රීය SMS ඇතුළත් කිරීම off විය")
+                }
+            },
+            onRequestNotification = {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                else toast("දැනුම්දීම් phone settings තුළ සක්‍රීය කරන්න")
+            },
+            onUndoAutoSms = { smsId ->
+                repo.removeAutoSms(smsId)
+                toast("ඉවත් කරන ලදී")
+            },
             onRequestPermission = { smsLauncher.launch(smsPermissions) },
             onScanInbox = {
+                if (!repo.autoSmsEnabled()) repo.setAutoSms(true)
                 scope.launch(Dispatchers.IO) {
                     val imported = repo.scanInbox()
                     withContext(Dispatchers.Main) {
-                        toast(if (imported > 0) "SMS " + imported + "ක් හමු විය" else "අලුත් බැංකු SMS නැත")
+                        toast(
+                            if (imported.isNotEmpty()) "SMS " + imported.size + "ක් කියවා ඇතුළත් විය"
+                            else "අලුත් බැංකු SMS නැත"
+                        )
                     }
                 }
             },

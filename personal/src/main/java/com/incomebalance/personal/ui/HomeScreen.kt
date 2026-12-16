@@ -76,7 +76,7 @@ fun HomeScreen(
                     Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text("SMS අවසරය දෙන්න", fontWeight = FontWeight.SemiBold, color = WarnAmber, style = MaterialTheme.typography.bodyMedium)
-                            Text("බැංකු SMS එකක් ආ විට තහවුරු කිරීමට යෝජනාවක් සාදයි", style = MaterialTheme.typography.labelSmall, color = WarnAmber)
+                            Text("බැංකු SMS එකක් ආ විට එය ආදායමක් හෝ වියදමක් ලෙස ස්වයංක්‍රීයව ඇතුළත් වේ", style = MaterialTheme.typography.labelSmall, color = WarnAmber)
                         }
                         Text("→", color = WarnAmber, fontSize = 18.sp)
                     }
@@ -128,7 +128,7 @@ fun HomeScreen(
             }
         }
         item {
-            InfoNote("බැංකු ශේෂය = ආරම්භක ශේෂය + තහවුරු කළ ආදායම් − තහවුරු කළ වියදම්")
+            InfoNote("බැංකු ශේෂය = ආරම්භක ශේෂය + ආදායම් − වියදම්. බැංකු SMS එකක් ආ විට එය ස්වයංක්‍රීයව එකතු වේ.")
             Spacer(Modifier.height(56.dp))
         }
     }

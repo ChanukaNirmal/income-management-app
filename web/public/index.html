@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="si">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>කලුමල්ලිගෙ පඩිපත</title>
+  <meta name="description" content="Max Advertising — projects සහ ගෙවීම්" />
+  <meta name="theme-color" content="#5B21B6" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="පඩිපත" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" href="/icons/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/icons/icon-180.png" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="app" class="app">
+    <header class="topbar">
+      <div class="topbar__titles">
+        <h1>කලුමල්ලිගෙ පඩිපත</h1>
+        <p>MAX ADVERTISING • Sub-order ledger</p>
+      </div>
+      <button id="refresh" class="icon-btn" aria-label="Refresh" title="Refresh">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M17.65 6.35A8 8 0 1 0 19.73 14h-2.08A6 6 0 1 1 12 6a5.9 5.9 0 0 1 4.22 1.78L13 11h7V4z"/></svg>
+      </button>
+    </header>
+
+    <div id="banners" class="banners"></div>
+
+    <main id="view" class="view" aria-live="polite">
+      <div class="loading"><div class="spinner"></div><p>පූරණය වෙමින්...</p></div>
+    </main>
+
+    <nav class="tabbar" role="tablist">
+      <button class="tab is-active" data-tab="home" role="tab">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 20v-6h4v6h5v-8h3L12 3 2 14h3v8z"/></svg>
+        <span>මුල් පිටුව</span>
+      </button>
+      <button class="tab" data-tab="projects" role="tab">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13h2v-2H3v2zm0 4h2v-2H3v2zm0-8h2V7H3v2zm4 4h14v-2H7v2zm0 4h14v-2H7v2zM7 7v2h14V7H7z"/></svg>
+        <span>projects</span>
+      </button>
+      <button class="tab" data-tab="payments" role="tab">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 17.27 5.18 3.13-1.37-5.89 4.47-3.87-5.9-.5L12 4.9l-2.38 5.24-5.9.5 4.47 3.87-1.37 5.89z"/></svg>
+        <span>ගෙවීම්</span>
+      </button>
+    </nav>
+  </div>
+
+  <div id="modal-root"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script src="/app.js" type="module"></script>
+</body>
+</html>

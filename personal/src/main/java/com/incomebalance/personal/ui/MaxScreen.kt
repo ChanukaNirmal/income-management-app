@@ -61,6 +61,18 @@ fun MaxScreen(
             }
         }
 
+        // Both adds sit right at the top, so a new project or payment is never buried.
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onAddProject, modifier = Modifier.weight(1f)) {
+                    Text("+ Project", maxLines = 1)
+                }
+                Button(onClick = onAddPayment, modifier = Modifier.weight(1f)) {
+                    Text("+ ගෙවීම", maxLines = 1)
+                }
+            }
+        }
+
         // ---- Payments waiting for me ----
         if (awaiting.isNotEmpty()) {
             item {
@@ -101,11 +113,6 @@ fun MaxScreen(
                 )
             }
         }
-        item {
-            OutlinedButton(onClick = onAddPayment, modifier = Modifier.fillMaxWidth()) {
-                Text("ගෙවීමක් එකතු කරන්න")
-            }
-        }
 
         // ---- Projects ----
         item(key = "proj_h") {
@@ -115,7 +122,21 @@ fun MaxScreen(
             }
         }
         if (snapshot.projects.isEmpty()) {
-            item { EmptyState("තවම projects නැත", "ඔබ බාරගත් Max project එකක් එකතු කරන්න.", "+") }
+            item {
+                Surface(
+                    onClick = onAddProject,
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color.White,
+                    border = BorderStroke(1.dp, CardBorder),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(Modifier.padding(18.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("+", style = MaterialTheme.typography.headlineSmall, color = Teal)
+                        Text("තවම projects නැත", fontWeight = FontWeight.SemiBold, color = Ink)
+                        Text("ඔබ බාරගත් Max project එකක් එකතු කරන්න.", style = MaterialTheme.typography.labelSmall, color = Muted)
+                    }
+                }
+            }
         } else {
             projectMonths.forEach { mk ->
                 val projects = snapshot.projects.filter { it.date.take(7) == mk }.sortedByDescending { it.date }
@@ -131,12 +152,8 @@ fun MaxScreen(
             }
         }
         item {
-            OutlinedButton(onClick = onAddProject, modifier = Modifier.fillMaxWidth()) {
-                Text("Max project එකක් එකතු කරන්න")
-            }
-        }
-        item {
             InfoNote("Projects සහ ගෙවීම් Max Advertising app එකට sync වේ. බැංකු ගනුදෙනු මෙහි නොයයි.")
+            Spacer(Modifier.height(56.dp))
         }
     }
 }

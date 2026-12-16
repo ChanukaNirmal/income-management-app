@@ -18,6 +18,16 @@ class SmsReceiver : BroadcastReceiver() {
         val sender = messages.firstOrNull()?.originatingAddress ?: "Bank"
         val time = messages.mapNotNull { it.timestampMillis.takeIf { t -> t > 0 } }.minOrNull() ?: System.currentTimeMillis()
         val stableId = "sms_${time}_${sender.hashCode()}_${body.hashCode()}"
-        PersonalRepository.get(context).processSms(sender, body, time, stableId)
+        val repo = PersonalRepository.get(context)
+        // A bank credit or debit is filed as income or expense straight away, with no confirmation.
+        val added = repo.processSms(sender, body, time, stableId)
+        if (!added) return
+        val entry = repo.autoEntryFor(stableId)
+        if (entry != null) {
+            SmsNotifier.notifyEntry(context, entry)
+        } else {
+            val matched = repo.matchedPaymentFor(stableId)
+            if (matched != null) SmsNotifier.notifyPayment(context, matched)
+        }
     }
 }

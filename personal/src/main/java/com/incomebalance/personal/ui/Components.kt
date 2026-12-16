@@ -248,7 +248,7 @@ private fun LegendDot(color: Color, label: String) {
 }
 
 @Composable
-fun BankBubble(message: BankMessage, modifier: Modifier = Modifier) {
+fun BankBubble(message: BankMessage, modifier: Modifier = Modifier, onUndo: (() -> Unit)? = null) {
     val parsed = message.parsedType
     val income = parsed == "INCOME"
     Row(modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.Top) {
@@ -283,7 +283,7 @@ fun BankBubble(message: BankMessage, modifier: Modifier = Modifier) {
                             }
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                if (message.matchedPaymentId != null) "Max ගෙවීමක් ලෙස තහවුරු විය" else "තහවුරු කිරීමට යෝජනා කර ඇත",
+                                if (message.matchedPaymentId != null) "Max ගෙවීමක් ලෙස තහවුරු විය" else "ස්වයංක්‍රීයව ඇතුළත් විය",
                                 style = MaterialTheme.typography.labelSmall, color = Teal
                             )
                         }
@@ -292,6 +292,11 @@ fun BankBubble(message: BankMessage, modifier: Modifier = Modifier) {
                         Text("ගනුදෙනුවක් ලෙස හඳුනාගැනීමට නොහැකි විය", style = MaterialTheme.typography.labelSmall, color = Muted)
                     }
                 }
+            }
+        }
+        if (onUndo != null && parsed != null) {
+            IconButton(onClick = onUndo, modifier = Modifier.size(30.dp)) {
+                Icon(Icons.Filled.Delete, contentDescription = "ඉවත් කරන්න", tint = Color(0xFF94A3B8), modifier = Modifier.size(15.dp))
             }
         }
     }

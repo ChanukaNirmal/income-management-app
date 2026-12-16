@@ -342,8 +342,13 @@ fun SettingsDialog(
     snapshot: PersonalSnapshot,
     sync: SyncStatus,
     hasSmsPermission: Boolean,
+    autoSms: Boolean,
+    canNotify: Boolean,
     onDismiss: () -> Unit,
     onSaveOpeningBalance: (Double) -> Unit,
+    onToggleAutoSms: (Boolean) -> Unit,
+    onUndoAutoSms: (String) -> Unit,
+    onRequestNotification: () -> Unit,
     onRequestPermission: () -> Unit,
     onScanInbox: () -> Unit,
     onSync: () -> Unit
@@ -371,14 +376,53 @@ fun SettingsDialog(
                 Text("බැංකු SMS", style = MaterialTheme.typography.labelLarge, color = Ink)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    if (hasSmsPermission) "බැංකු SMS කියවීමට අවසර දී ඇත. ඒවා තහවුරු කිරීමට යෝජනා ලෙස පමණක් එකතු වේ."
+                    if (hasSmsPermission) "බැංකු SMS කියවීමට අවසර දී ඇත."
                     else "බැංකු SMS ලබාගැනීමට අවසරය අවශ්‍යයි. දත්ත cloud එකට නොයයි.",
                     style = MaterialTheme.typography.bodyMedium, color = Muted
                 )
                 Spacer(Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (!hasSmsPermission) OutlinedButton(onClick = onRequestPermission) { Text("අවසර දෙන්න") }
-                    OutlinedButton(onClick = onScanInbox, enabled = hasSmsPermission) { Text("SMS නැවත scan") }
+                    OutlinedButton(onClick = onScanInbox, enabled = hasSmsPermission) { Text("SMS පරීක්ෂා කරන්න") }
+                }
+                Spacer(Modifier.height(18.dp))
+                HorizontalDivider()
+                Spacer(Modifier.height(14.dp))
+                Text("ස්වයංක්‍රීය SMS", style = MaterialTheme.typography.labelLarge, color = Ink)
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = autoSms, onCheckedChange = onToggleAutoSms)
+                    Spacer(Modifier.width(10.dp))
+                    Text("sms කියවා ස්වයංක්‍රීයව ඇතුළත් කරන්න", style = MaterialTheme.typography.bodyMedium, color = Ink, modifier = Modifier.weight(1f))
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "බැංකු SMS එකක් ආපු ගමන් එය කියවා, ආදායමක් නම් ආදායමටත් වියදමක් නම් වියදමටත් තහවුරු කිරීමක් නැතුව එකතු වේ.",
+                    style = MaterialTheme.typography.labelSmall, color = Muted
+                )
+                if (!canNotify) {
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedButton(onClick = onRequestNotification) { Text("දැනුම්දීම් අවසර දෙන්න") }
+                }
+                val recent = snapshot.messages.filter { it.parsedType != null }.take(6)
+                if (recent.isNotEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    Text("අලුතින් ඇතුළත් වූ ඒවා", style = MaterialTheme.typography.labelSmall, color = Muted)
+                    recent.forEach { message ->
+                        Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                (if (message.parsedType == "INCOME") "+ " else "− ") +
+                                    Money.format(message.amount ?: 0.0) + " • " + message.bank,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (message.parsedType == "INCOME") IncomeGreen else ExpenseRed,
+                                maxLines = 1,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = { onUndoAutoSms(message.id) }, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                                Text("ඉවත්", style = MaterialTheme.typography.labelSmall, color = Color(0xFF94A3B8))
+                            }
+                        }
+                    }
                 }
                 Spacer(Modifier.height(18.dp))
                 HorizontalDivider()
